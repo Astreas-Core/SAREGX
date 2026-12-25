@@ -17,7 +17,7 @@ export const MUSIC_ENGINES = {
 export async function searchJioSaavnTracks(query, quality = 'high') {
   try {
     const res = await fetch(
-      `/api/saavn-search?q=${encodeURIComponent(query)}&n=25&quality=${encodeURIComponent(quality)}`
+      `/api/saavn-search?q=${encodeURIComponent(query)}&n=50&quality=${encodeURIComponent(quality)}`
     );
     if (!res.ok) return [];
     const data = await res.json();
@@ -43,9 +43,10 @@ export async function resolveJioSaavnStream(track, quality = 'high') {
         if (json?.streamUrl) return { ...track, source: 'saavn', streamUrl: json.streamUrl };
       }
     }
-    const cleanTitle = String(track.title || '').replace(/\(.*?\)|\[.*?\]/g, '').trim();
+    const rawTitle = String(track.rawTitle || track.title || '').trim();
+    const rawArtist = String(track.rawArtist || track.artist || '').trim();
     const res = await fetch(
-      `/api/saavn-stream?title=${encodeURIComponent(cleanTitle || track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&quality=${encodeURIComponent(quality)}`
+      `/api/saavn-stream?title=${encodeURIComponent(rawTitle)}&artist=${encodeURIComponent(rawArtist)}&quality=${encodeURIComponent(quality)}`
     );
     if (res.ok) {
       const resolved = await res.json();
@@ -64,10 +65,12 @@ export async function resolveJioSaavnStream(track, quality = 'high') {
   return null;
 }
 
-export async function searchMusicCatalog(query, engine = 'saavn', quality = 'high') {
+export async function searchMusicCatalog(query, engine = 'saavn', quality = 'high', allowFallback = false) {
   if (engine === 'saavn') {
     const saavnResults = await searchJioSaavnTracks(query, quality);
-    if (saavnResults.length > 0) return saavnResults;
+    if (saavnResults.length > 0 || !allowFallback) {
+      return saavnResults;
+    }
   }
 
   const clean = query.trim();

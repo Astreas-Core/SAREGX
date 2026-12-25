@@ -182,7 +182,7 @@ export default function Home() {
         };
 
         if (selectedFilter !== 'For You') {
-          const data = await searchMusicCatalog(`${selectedFilter} music mix`, musicEngine, saavnQuality);
+          const data = await searchMusicCatalog(`${selectedFilter} music mix`, musicEngine, saavnQuality, true);
           data.forEach(tryPush);
         } else {
           const seeds = [...likedList, ...recentTracks]
@@ -192,13 +192,13 @@ export default function Home() {
 
           for (const seed of seeds) {
             if (uniqueRecs.length >= 12) break;
-            const data = await searchMusicCatalog(`${seed.artist} mix`, musicEngine, saavnQuality);
+            const data = await searchMusicCatalog(`${seed.artist} mix`, musicEngine, saavnQuality, true);
             data.sort(() => 0.5 - Math.random()).forEach(tryPush);
           }
 
           if (uniqueRecs.length < 8 && recentSearches.length > 0) {
             const q = recentSearches[Math.floor(Math.random() * recentSearches.length)];
-            const data = await searchMusicCatalog(`${q} songs`, musicEngine, saavnQuality);
+            const data = await searchMusicCatalog(`${q} songs`, musicEngine, saavnQuality, true);
             data.forEach(tryPush);
           }
         }

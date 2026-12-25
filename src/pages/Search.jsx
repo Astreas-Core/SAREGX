@@ -115,6 +115,7 @@ export default function Search() {
     currentTrack,
     isPlaying,
     musicEngine,
+    setMusicEngine,
     saavnQuality,
     showToast,
   } = usePlayer();
@@ -549,6 +550,46 @@ export default function Search() {
                 })}
               </div>
             </section>
+          )}
+        </div>
+      )}
+
+      {!loading && query.trim() && results.length === 0 && (
+        <div
+          className="glass-pill"
+          style={{
+            borderRadius: '26px',
+            padding: '44px 24px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            textAlign: 'center',
+            gap: '10px',
+          }}
+        >
+          <Music size={34} color="var(--primary)" />
+          <h3 style={{ fontSize: '1.15rem', fontWeight: 800 }}>No results for “{query.trim()}”</h3>
+          <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', maxWidth: '400px' }}>
+            Try another song title or artist{musicEngine === 'saavn' ? ', or switch to YouTube Stream.' : '.'}
+          </p>
+          {musicEngine === 'saavn' && (
+            <button
+              type="button"
+              onClick={() => setMusicEngine('youtube')}
+              style={{
+                marginTop: '6px',
+                padding: '10px 18px',
+                borderRadius: '999px',
+                border: '1px solid rgba(var(--accent-rgb), 0.45)',
+                background: 'rgba(var(--accent-rgb), 0.14)',
+                color: 'var(--primary)',
+                fontWeight: 800,
+                fontSize: '0.84rem',
+                cursor: 'pointer',
+              }}
+            >
+              Switch to YouTube Stream
+            </button>
           )}
         </div>
       )}

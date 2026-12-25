@@ -19,6 +19,29 @@ const S_BOXES = [
   [[13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7],[1,15,13,8,10,3,7,4,12,5,6,11,0,14,9,2],[7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8],[2,1,14,7,4,10,8,13,15,12,9,0,3,5,6,11]],
 ];
 
+const SAAVN_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'en-IN,en;q=0.9,hi;q=0.8,ta;q=0.7,te;q=0.7',
+};
+
+const LABEL_NOISE_WORDS = [
+  'think music',
+  't-series',
+  'sony music',
+  'sonymusic',
+  'zee music',
+  'aditya music',
+  'lahari music',
+  'saregama',
+  'tips official',
+  'yrf',
+  'eros now',
+  'speed records',
+  'junglee music',
+  'music india',
+];
+
 function bytesToBits(bytes) {
   const bits = [];
   for (const b of bytes) {
@@ -136,16 +159,27 @@ export function decodeHtmlEntities(input) {
 }
 
 function mapSaavnSong(song, quality = 'high') {
-  if (!song || !song.encrypted_media_url) return null;
-  const streamUrl = decryptJioSaavnUrl(song.encrypted_media_url, quality);
+  if (!song) return null;
+  const encryptedMediaUrl = song.encrypted_media_url || song.more_info?.encrypted_media_url || '';
+  if (!encryptedMediaUrl) return null;
+
+  const streamUrl = decryptJioSaavnUrl(encryptedMediaUrl, quality);
   if (!streamUrl) return null;
 
-  const title = decodeHtmlEntities(song.song || song.title || 'Unknown Title').trim();
-  const artist = decodeHtmlEntities(
-    song.primary_artists || song.singers || song.music || 'Unknown Artist'
-  ).trim();
-  const album = decodeHtmlEntities(song.album || '').trim();
+  const rawTitle = song.song || song.title || 'Unknown Title';
+  const title = decodeHtmlEntities(rawTitle).trim();
+  const rawArtist =
+    song.primary_artists ||
+    song.more_info?.primary_artists ||
+    song.singers ||
+    song.more_info?.singers ||
+    song.music ||
+    song.more_info?.music ||
+    'Unknown Artist';
+  const artist = decodeHtmlEntities(rawArtist).trim();
+  const album = decodeHtmlEntities(song.album || song.more_info?.album || '').trim();
   const thumb = String(song.image || '').replace('150x150', '500x500').replace(/^http:\/\//i, 'https://');
+  const durationSeconds = Number(song.duration || song.more_info?.duration || 0) || 0;
 
   return {
     id: `saavn_${song.id}`,
@@ -155,69 +189,218 @@ function mapSaavnSong(song, quality = 'high') {
     artist,
     album,
     thumb,
-    durationSeconds: Number(song.duration || 0) || 0,
-    encryptedMediaUrl: song.encrypted_media_url,
+    durationSeconds,
+    encryptedMediaUrl,
     streamUrl,
   };
 }
 
-export async function searchJioSaavn(query, count = 25, quality = 'high') {
+async function fetchJioSaavnGetResults(query, count = 50) {
+  const url = `https://www.jiosaavn.com/api.php?__call=search.getResults&q=${encodeURIComponent(query)}&n=${Math.min(50, Math.max(1, count))}&p=1&_format=json&_marker=0&ctx=web6dot0`;
+  const response = await fetch(url, { headers: SAAVN_HEADERS });
+  if (!response.ok) return [];
+  const json = await response.json();
+  return Array.isArray(json?.results) ? json.results : [];
+}
+
+async function fetchJioSaavnAutocomplete(query) {
+  const url = `https://www.jiosaavn.com/api.php?__call=autocomplete.get&query=${encodeURIComponent(query)}&_format=json&_marker=0&ctx=web6dot0`;
+  const response = await fetch(url, { headers: SAAVN_HEADERS });
+  if (!response.ok) return null;
+  return response.json();
+}
+
+async function fetchJioSaavnSongsBatch(ids = []) {
+  const cleanIds = ids.map((id) => String(id).replace(/^saavn_/, '').trim()).filter(Boolean).slice(0, 6);
+  if (cleanIds.length === 0) return [];
+  const url = `https://www.jiosaavn.com/api.php?__call=song.getDetails&pids=${encodeURIComponent(cleanIds.join(','))}&_format=json&_marker=0&ctx=web6dot0`;
+  const response = await fetch(url, { headers: SAAVN_HEADERS });
+  if (!response.ok) return [];
+  const json = await response.json();
+  if (Array.isArray(json?.songs)) return json.songs;
+  return cleanIds.map((id) => json?.[id]).filter(Boolean);
+}
+
+function normalizeMatchText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scoreTrackRelevance(track, rawQuery, autoRankMap, baseIndex) {
+  const qNorm = normalizeMatchText(rawQuery);
+  const qTokens = qNorm.split(' ').filter((w) => w.length >= 2);
+  const titleNorm = normalizeMatchText(track.title);
+  const fullNorm = normalizeMatchText(`${track.title} ${track.artist} ${track.album}`);
+  const rawTitleLower = track.title.toLowerCase();
+
+  let score = 0;
+
+  // Autocomplete topquery & official song picks
+  const autoRank = autoRankMap.get(track.saavnId);
+  if (autoRank !== undefined) {
+    score += Math.max(12, 30 - autoRank * 4);
+  }
+
+  if (titleNorm && qNorm) {
+    if (titleNorm === qNorm) score += 60;
+    else if (titleNorm.startsWith(qNorm)) score += 35;
+    else if (titleNorm.includes(qNorm)) score += 24;
+  }
+
+  if (qTokens.length > 0) {
+    const matchedTokens = qTokens.filter((t) => fullNorm.includes(t)).length;
+    score += (matchedTokens / qTokens.length) * 28;
+    if (matchedTokens === qTokens.length) score += 14;
+  }
+
+  // Demote karaoke / ringtone / cover clones unless user explicitly searched for them
+  const queryWantsClone = /karaoke|ringtone|8d|slowed|reverb|instrumental|cover|lofi/.test(rawQuery.toLowerCase());
+  if (
+    !queryWantsClone &&
+    /karaoke|originally performed by|ringtone|tribute to|made famous|8d audio/.test(rawTitleLower)
+  ) {
+    score -= 48;
+  }
+
+  // Preserve JioSaavn popularity ranking cleanly as tie-breaker
+  return score - baseIndex * 0.25;
+}
+
+export async function searchJioSaavn(query, count = 50, quality = 'high') {
   const cleanQ = String(query || '').trim();
   if (!cleanQ) return [];
-  const url = `https://www.jiosaavn.com/api.php?__call=search.getResults&q=${encodeURIComponent(cleanQ)}&n=${Math.min(50, Math.max(1, count))}&p=1&_format=json&_marker=0&ctx=web6dot0`;
 
-  const response = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-    },
+  const targetCount = Math.min(50, Math.max(1, count));
+  const [rawResults, autoJson] = await Promise.all([
+    fetchJioSaavnGetResults(cleanQ, targetCount).catch(() => []),
+    fetchJioSaavnAutocomplete(cleanQ).catch(() => null),
+  ]);
+
+  let combinedRaw = [...rawResults];
+
+  // Build ordered autocomplete priority list
+  const autoRankMap = new Map();
+  const autoSongIds = [];
+  const topData = Array.isArray(autoJson?.topquery?.data) ? autoJson.topquery.data : [];
+  const autoSongs = Array.isArray(autoJson?.songs?.data) ? autoJson.songs.data : [];
+  [...topData, ...autoSongs].forEach((entry) => {
+    if (entry?.id && (!entry.type || entry.type === 'song')) {
+      const sid = String(entry.id);
+      if (!autoRankMap.has(sid)) {
+        autoRankMap.set(sid, autoSongIds.length);
+        autoSongIds.push(sid);
+      }
+    }
   });
-  if (!response.ok) return [];
 
-  const json = await response.json();
-  const results = Array.isArray(json?.results) ? json.results : [];
-  return results.map((item) => mapSaavnSong(item, quality)).filter(Boolean);
+  // Backfill any official topquery/autocomplete songs absent from getResults
+  const seenIds = new Set(combinedRaw.map((r) => String(r?.id || '')));
+  const missingAutoIds = autoSongIds.filter((id) => id && !seenIds.has(id));
+  if (missingAutoIds.length > 0) {
+    const fetchedMissing = await fetchJioSaavnSongsBatch(missingAutoIds).catch(() => []);
+    fetchedMissing.forEach((song) => {
+      if (song?.id && !seenIds.has(String(song.id))) {
+        seenIds.add(String(song.id));
+        combinedRaw.unshift(song);
+      }
+    });
+  }
+
+  // Fallback recovery if full multi-word query had zero results (e.g., typo or extra label words)
+  if (combinedRaw.length === 0) {
+    const tokens = normalizeMatchText(cleanQ).split(' ').filter((w) => w.length >= 2);
+    const fallbacks = [];
+    if (tokens.length >= 2) {
+      fallbacks.push(tokens.slice(0, 2).join(' '));
+      const longest = [...tokens].sort((a, b) => b.length - a.length)[0];
+      if (longest) fallbacks.push(longest);
+    }
+    for (const fb of fallbacks) {
+      const retry = await fetchJioSaavnGetResults(fb, targetCount).catch(() => []);
+      if (retry.length > 0) {
+        combinedRaw = retry;
+        break;
+      }
+    }
+  }
+
+  const mapped = [];
+  const dedupeIds = new Set();
+  combinedRaw.forEach((item, index) => {
+    const track = mapSaavnSong(item, quality);
+    if (!track || dedupeIds.has(track.id)) return;
+    dedupeIds.add(track.id);
+    mapped.push({
+      track,
+      score: scoreTrackRelevance(track, cleanQ, autoRankMap, index),
+    });
+  });
+
+  mapped.sort((a, b) => b.score - a.score);
+  return mapped.slice(0, targetCount).map((entry) => entry.track);
 }
 
 export async function getJioSaavnById(saavnId, quality = 'high') {
   const cleanId = String(saavnId || '').replace(/^saavn_/, '').trim();
   if (!cleanId) return null;
-  const url = `https://www.jiosaavn.com/api.php?__call=song.getDetails&pids=${encodeURIComponent(cleanId)}&_format=json&_marker=0&ctx=web6dot0`;
-  const response = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-    },
-  });
-  if (!response.ok) return null;
-  const json = await response.json();
-  const raw = (Array.isArray(json?.songs) && json.songs[0]) || json?.[cleanId] || null;
-  return mapSaavnSong(raw, quality);
+  const songs = await fetchJioSaavnSongsBatch([cleanId]);
+  return mapSaavnSong(songs[0] || null, quality);
 }
 
+function cleanArtistForLookup(rawArtist) {
+  let clean = String(rawArtist || '')
+    .split('•')[0]
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(/VEVO$/i, '')
+    .trim();
+  if (clean.startsWith('@')) {
+    clean = clean.slice(1).replace(/([a-z])([A-Z])/g, '$1 $2');
+  }
+  const lower = clean.toLowerCase();
+  if (LABEL_NOISE_WORDS.some((kw) => lower.includes(kw))) {
+    return '';
+  }
+  return clean;
+}
+
+// Mirrors TuneBridge_2.0 YouTubeScraper.searchVideoId multi-query matching + label cleanup
 export async function resolveJioSaavnTrack(title, artist = '', quality = 'high') {
   const rawTitle = String(title || '').trim();
-  const rawArtist = String(artist || '').trim();
-  const cleanTitle = rawTitle.replace(/\(.*?\)|\[.*?\]/g, '').split(' - ')[0].trim();
+  const cleanArtist = cleanArtistForLookup(artist);
+  const cleanTitle = rawTitle
+    .replace(/\(.*?\)|\[.*?\]/g, '')
+    .split(/\s+[-–|]\s+/)[0]
+    .trim();
 
-  const queries = [
-    `${rawTitle} ${rawArtist}`.trim(),
-    `${cleanTitle} ${rawArtist}`.trim(),
-    cleanTitle,
-  ].filter(Boolean);
+  const candidateQueries = Array.from(
+    new Set(
+      [
+        `${rawTitle} ${cleanArtist}`.trim(),
+        `${cleanTitle} ${cleanArtist}`.trim(),
+        rawTitle,
+        cleanTitle,
+      ].filter(Boolean)
+    )
+  );
 
-  let fallback = null;
+  let bestFallback = null;
 
-  for (const q of queries) {
-    const candidates = await searchJioSaavn(q, 5, quality);
+  for (const q of candidateQueries) {
+    const candidates = await searchJioSaavn(q, 10, quality);
     if (candidates.length === 0) continue;
-    if (!fallback) fallback = candidates[0];
+    if (!bestFallback) bestFallback = candidates[0];
 
-    const lowerClean = cleanTitle.toLowerCase();
+    const lowerClean = normalizeMatchText(cleanTitle || rawTitle);
     const matched = candidates.find((c) => {
-      const lowerRes = c.title.toLowerCase();
-      return lowerRes.includes(lowerClean) || lowerClean.includes(lowerRes);
+      const lowerRes = normalizeMatchText(c.title);
+      return lowerRes && lowerClean && (lowerRes.includes(lowerClean) || lowerClean.includes(lowerRes));
     });
     if (matched) return matched;
   }
 
-  return fallback;
+  return bestFallback;
 }

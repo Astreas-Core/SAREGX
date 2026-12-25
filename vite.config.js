@@ -7,7 +7,7 @@ function attachSaavnMiddleware(middlewares) {
     try {
       const url = new URL(req.url || '/', 'http://localhost');
       const q = url.searchParams.get('q') || '';
-      const count = Number(url.searchParams.get('n') || 25);
+      const count = Number(url.searchParams.get('n') || 50);
       const quality = url.searchParams.get('quality') || 'high';
       if (!q.trim()) {
         res.statusCode = 400;
