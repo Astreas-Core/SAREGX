@@ -1,44 +1,66 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
+import { createContext, useState, useContext, useEffect } from 'react';
+import { THEMES, normalizeThemeKey } from '../utils/themes';
 
-const ThemeContext = createContext();
-
-export const THEMES = {
-  pink: { name: 'Neon Pink', hex: '#b04090', rgb: '176, 48, 136' },
-  blue: { name: 'Cyber Blue', hex: '#00ccff', rgb: '0, 204, 255' },
-  green: { name: 'Emerald', hex: '#00ff88', rgb: '0, 255, 136' },
-  orange: { name: 'Sunset', hex: '#ff5500', rgb: '255, 85, 0' },
-  purple: { name: 'Amethyst', hex: '#9d4edd', rgb: '157, 78, 221' },
-  red: { name: 'Crimson', hex: '#ff2a2a', rgb: '255, 42, 42' },
-  elclasico: { name: 'El Clasico', hex: '#ffffff', rgb: '255, 255, 255' }
-};
+const ThemeContext = createContext(null);
 
 export function ThemeProvider({ children }) {
-  const [currentTheme, setCurrentTheme] = useState(() => {
+  const [currentTheme, setCurrentThemeState] = useState(() => {
     const saved = localStorage.getItem('saregx_theme');
-    return saved && THEMES[saved] ? saved : 'elclasico';
+    return normalizeThemeKey(saved);
   });
 
-  useEffect(() => {
-    const themeToApply = THEMES[currentTheme];
+  const setCurrentTheme = (themeKey) => {
+    setCurrentThemeState(normalizeThemeKey(themeKey));
+  };
 
-    // Apply variables to root document
-    document.documentElement.style.setProperty('--accent-pink', themeToApply.hex); // Legacy support
-    document.documentElement.style.setProperty('--accent-hex', themeToApply.hex);
-    document.documentElement.style.setProperty('--accent-rgb', themeToApply.rgb);
-    
-    // Save to local storage
-    localStorage.setItem('saregx_theme', currentTheme);
+  useEffect(() => {
+    const theme = THEMES[currentTheme] || THEMES.olive;
+    const root = document.documentElement.style;
+
+    root.setProperty('--bg', theme.bg);
+    root.setProperty('--surface', theme.surface);
+    root.setProperty('--surface-variant', theme.surfaceVariant);
+    root.setProperty('--primary', theme.primary);
+    root.setProperty('--secondary', theme.secondary);
+    root.setProperty('--on-primary', theme.onPrimary);
+    root.setProperty('--text', theme.text);
+    root.setProperty('--text-muted', theme.textMuted);
+    root.setProperty('--ambient-glow', theme.ambientGlow);
+    root.setProperty('--ambient-soft', theme.ambientSoft);
+    root.setProperty('--glass-surface', theme.glassSurface);
+    root.setProperty('--dock-surface', theme.dockSurface);
+    root.setProperty('--mini-surface', theme.miniPlayerSurface);
+    root.setProperty('--control-surface', theme.controlSurface);
+    root.setProperty('--top-button-surface', theme.topButtonSurface);
+    root.setProperty('--accent-hex', theme.primary);
+    root.setProperty('--accent-pink', theme.primary);
+    root.setProperty('--accent-rgb', theme.rgb);
+    root.setProperty('--glow-rgb', theme.glowRgb);
+    root.setProperty('--soft-rgb', theme.softRgb);
+
+    document.documentElement.setAttribute('data-theme', theme.id);
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute('content', theme.bg);
+    }
+
+    localStorage.setItem('saregx_theme', theme.id);
   }, [currentTheme]);
 
   return (
-    <ThemeContext.Provider value={{ 
-      currentTheme, 
-      setCurrentTheme, 
-      themeObj: THEMES[currentTheme]
-    }}>
+    <ThemeContext.Provider
+      value={{
+        currentTheme,
+        setCurrentTheme,
+        themeObj: THEMES[currentTheme] || THEMES.olive,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );
 }
 
-export const useTheme = () => useContext(ThemeContext);
+// eslint-disable-next-line react-refresh/only-export-components
+export function useTheme() {
+  return useContext(ThemeContext);
+}

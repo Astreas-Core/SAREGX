@@ -1,381 +1,710 @@
-import React, { useState, useEffect } from 'react';
-import { Search as SearchIcon, Play, Plus } from 'lucide-react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Search as SearchIcon,
+  Play,
+  Heart,
+  MoreHorizontal,
+  History,
+  X,
+  Music,
+  Loader,
+  Flame,
+  Headphones,
+  Moon,
+  Zap,
+  HeartHandshake,
+  Mic2,
+  Clock,
+  Radio,
+  ChevronRight,
+} from 'lucide-react';
 import { usePlayer } from '../contexts/PlayerContext';
-import { db, auth } from '../firebase';
-import { collection, addDoc, serverTimestamp, query as firestoreQuery, orderBy, limit, onSnapshot } from 'firebase/firestore';
+import { useAuth } from '../contexts/AuthContext';
+import { db } from '../firebase';
+import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { searchYouTubeMultiple } from '../utils/youtubeSearch';
+import { MUSIC_ENGINES, searchMusicCatalog } from '../utils/musicEngine';
+import {
+  formatTime,
+  getCleanDisplayTrack,
+  getTrackId,
+  getTrackThumb,
+  isSaavnTrack,
+} from '../utils/trackHelpers';
+import TrackStreamRow from '../components/TrackStreamRow';
+
+const BROWSE_CARDS = [
+  {
+    id: 'trending',
+    title: 'Trending India',
+    subtitle: 'Viral hits & daily charts',
+    query: 'trending hindi tamil hits',
+    gradient: 'linear-gradient(135deg, rgba(var(--accent-rgb), 0.24) 0%, rgba(28, 42, 12, 0.9) 100%)',
+    Icon: Flame,
+  },
+  {
+    id: 'south',
+    title: 'Tollywood & Kollywood',
+    subtitle: 'Latest Telugu & Tamil bangers',
+    query: 'telugu tamil latest songs',
+    gradient: 'linear-gradient(135deg, rgba(255, 118, 64, 0.24) 0%, rgba(36, 18, 12, 0.9) 100%)',
+    Icon: Zap,
+  },
+  {
+    id: 'lofi',
+    title: 'Lo-Fi & Focus',
+    subtitle: 'Smooth instrumental & study chill',
+    query: 'lofi chill beats',
+    gradient: 'linear-gradient(135deg, rgba(56, 189, 248, 0.24) 0%, rgba(12, 26, 40, 0.9) 100%)',
+    Icon: Headphones,
+  },
+  {
+    id: 'workout',
+    title: 'Gym & Adrenaline',
+    subtitle: 'Heavy bass & phonk energy',
+    query: 'workout bass phonk mix',
+    gradient: 'linear-gradient(135deg, rgba(244, 63, 94, 0.24) 0%, rgba(38, 12, 20, 0.9) 100%)',
+    Icon: Radio,
+  },
+  {
+    id: 'latenight',
+    title: 'Late Night Drive',
+    subtitle: 'Midnight ambient & synth vibes',
+    query: 'late night drive synthwave',
+    gradient: 'linear-gradient(135deg, rgba(168, 85, 247, 0.24) 0%, rgba(26, 14, 38, 0.9) 100%)',
+    Icon: Moon,
+  },
+  {
+    id: 'romantic',
+    title: 'Romantic Unplugged',
+    subtitle: 'Acoustic soul & warm vocals',
+    query: 'romantic acoustic unplugged songs',
+    gradient: 'linear-gradient(135deg, rgba(236, 72, 153, 0.22) 0%, rgba(36, 14, 28, 0.9) 100%)',
+    Icon: HeartHandshake,
+  },
+  {
+    id: 'hiphop',
+    title: 'Hip-Hop & Rap',
+    subtitle: 'Bars, trap & street anthems',
+    query: 'hip hop rap top hits',
+    gradient: 'linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, rgba(34, 24, 10, 0.9) 100%)',
+    Icon: Mic2,
+  },
+  {
+    id: 'classics',
+    title: 'Evergreen Classics',
+    subtitle: '90s melodies & timeless gold',
+    query: '90s evergreen melody hits',
+    gradient: 'linear-gradient(135deg, rgba(20, 184, 166, 0.22) 0%, rgba(10, 30, 28, 0.9) 100%)',
+    Icon: Clock,
+  },
+];
 
 export default function Search() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [query, setQuery] = useState('');
+  const { currentUser } = useAuth();
+  const {
+    playQueue,
+    toggleLike,
+    likedSongs,
+    recentTracks,
+    recentSearches,
+    clearSearchHistory,
+    openTrackOptions,
+    currentTrack,
+    isPlaying,
+    musicEngine,
+    saavnQuality,
+    showToast,
+  } = usePlayer();
+
+  const [query, setQuery] = useState(() => new URLSearchParams(location.search).get('q') || '');
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
-  const { playTrack, addToQueue } = usePlayer();
-  const [recentSearches, setRecentSearches] = useState([]);
-  const lastSearchedRef = React.useRef('');
 
-  useEffect(() => {
-    if (!auth.currentUser) return;
-    const searchesQ = firestoreQuery(collection(db, 'users', auth.currentUser.uid, 'searches'), orderBy('searchedAt', 'desc'), limit(20));
-    const unsubscribe = onSnapshot(searchesQ, (snapshot) => {
-      const searches = [];
-      const seenQueries = new Set();
-      snapshot.forEach(doc => {
-        const q = doc.data().query.toLowerCase();
-        if (!seenQueries.has(q)) {
-          seenQueries.add(q);
-          searches.push(doc.data().query);
-        }
-      });
-      setRecentSearches(searches);
-    }, (error) => {
-      console.error("Error fetching search history:", error);
-    });
-    return () => unsubscribe();
-  }, []);
+  const lastSearchedRef = useRef('');
+  const searchRunIdRef = useRef(0);
 
-  const saveSearchHistory = async (q) => {
-    if (!auth.currentUser || q.trim().length < 3) return;
-    try {
-      await addDoc(collection(db, 'users', auth.currentUser.uid, 'searches'), {
-        query: q.trim(),
-        searchedAt: serverTimestamp()
-      });
-    } catch(e) {
-      console.error("Error saving search", e);
-    }
-  };
-
-  const executeSearch = async (searchQuery, saveToHistory = false) => {
-    if (!searchQuery.trim()) {
-      setResults([]);
-      return;
-    }
-    
-    // If we already fetched results for this exact query, don't hit the API again.
-    // Just save it to history if requested.
-    if (searchQuery.trim() === lastSearchedRef.current) {
-      if (saveToHistory) saveSearchHistory(searchQuery);
-      return;
-    }
-    
-    lastSearchedRef.current = searchQuery.trim();
-
-    setLoading(true);
-    let success = false;
-
-    try {
-      const musicQuery = searchQuery.toLowerCase().includes('song') || searchQuery.toLowerCase().includes('music') 
-        ? searchQuery 
-        : `${searchQuery} song`;
-        
-      const data = await searchYouTubeMultiple(musicQuery);
-      
-      if (data && data.length > 0) {
-        setResults(data);
-        success = true;
-        
-        if (saveToHistory) {
-          saveSearchHistory(searchQuery);
-        }
+  const saveSearchHistory = useCallback(
+    async (q) => {
+      if (!currentUser || q.trim().length < 3) return;
+      try {
+        await addDoc(collection(db, 'users', currentUser.uid, 'searches'), {
+          query: q.trim(),
+          searchedAt: serverTimestamp(),
+        });
+      } catch (e) {
+        console.error('Error saving search:', e);
       }
-    } catch (error) {
-      console.warn(`Search failed:`, error);
-    }
+    },
+    [currentUser]
+  );
 
-    if (!success) {
-      // Don't alert on live search, it's too annoying
-      if (saveToHistory) alert("Search failed. Please try again in a few minutes!");
-    }
-    
-    setLoading(false);
-  };
+  const executeSearch = useCallback(
+    async (searchQuery, persistHistory = false) => {
+      const trimmed = searchQuery.trim();
+      if (!trimmed) {
+        setResults([]);
+        setLoading(false);
+        lastSearchedRef.current = '';
+        return;
+      }
+
+      const searchKey = `${musicEngine}:${saavnQuality}:${trimmed}`;
+      if (searchKey === lastSearchedRef.current) {
+        if (persistHistory) saveSearchHistory(trimmed);
+        return;
+      }
+
+      lastSearchedRef.current = searchKey;
+      const runId = ++searchRunIdRef.current;
+      setLoading(true);
+
+      try {
+        const normalized = await searchMusicCatalog(trimmed, musicEngine, saavnQuality);
+        if (runId !== searchRunIdRef.current) return;
+
+        setResults(normalized);
+
+        if (normalized.length > 0 && persistHistory) {
+          saveSearchHistory(trimmed);
+        } else if (normalized.length === 0 && persistHistory) {
+          showToast('No results found for that query');
+        }
+      } catch (err) {
+        console.warn('Search failed:', err);
+        if (persistHistory) showToast('Search failed, try again shortly');
+      } finally {
+        if (runId === searchRunIdRef.current) setLoading(false);
+      }
+    },
+    [musicEngine, saavnQuality, saveSearchHistory, showToast]
+  );
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const q = params.get('q');
-    if (q) {
-      setQuery(q);
-      executeSearch(q, true); // save pill clicks to history
-      navigate('/search', { replace: true });
+    const urlQuery = params.get('q');
+    if (urlQuery) {
+      const clean = urlQuery.trim();
+      const timer = setTimeout(() => {
+        setQuery(clean);
+        executeSearch(clean, true);
+        navigate('/search', { replace: true });
+      }, 0);
+      return () => clearTimeout(timer);
     }
-  }, [location.search]);
+    return undefined;
+  }, [location.search, executeSearch, navigate]);
 
-  // Debounced live search
-  useEffect(() => {
-    if (!query.trim()) {
+  const handleQueryChange = (nextValue) => {
+    setQuery(nextValue);
+    if (!nextValue.trim()) {
+      searchRunIdRef.current += 1;
+      lastSearchedRef.current = '';
       setResults([]);
-      return;
+      setLoading(false);
     }
-    
-    const delayDebounceFn = setTimeout(() => {
-      executeSearch(query, false);
-    }, 400); // 400ms delay for live search results
+  };
 
-    // Auto-save to history after 2.5 seconds of inactivity to avoid saving half-typed words
-    const historyDebounceFn = setTimeout(() => {
-      if (query.trim().length >= 3) {
-        executeSearch(query, true);
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) return undefined;
+
+    const searchTimer = setTimeout(() => {
+      executeSearch(trimmed, false);
+    }, 360);
+
+    const historyTimer = setTimeout(() => {
+      if (trimmed.length >= 3) {
+        saveSearchHistory(trimmed);
       }
-    }, 2500);
+    }, 2400);
 
     return () => {
-      clearTimeout(delayDebounceFn);
-      clearTimeout(historyDebounceFn);
+      clearTimeout(searchTimer);
+      clearTimeout(historyTimer);
     };
-  }, [query]);
+  }, [query, executeSearch, saveSearchHistory]);
 
-  const handleSearch = async (e) => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    executeSearch(query, true); // Manual submit saves to history
+    executeSearch(query, true);
   };
 
-  const formatDuration = (seconds) => {
-    if (!seconds || isNaN(seconds)) return 'Unknown length';
-    const m = Math.floor(seconds / 60);
-    const s = Math.floor(seconds % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  const handlePickTag = (tag) => {
+    setQuery(tag);
+    lastSearchedRef.current = '';
+    executeSearch(tag, true);
   };
+
+  const topTrack = results[0] || null;
+  const topDisplay = topTrack ? getCleanDisplayTrack(topTrack) : null;
+  const remainingTracks = results.slice(1);
+  const activeId = getTrackId(currentTrack);
+  const engineLabel = MUSIC_ENGINES[musicEngine]?.name || 'JioSaavn Hi-Fi';
 
   return (
-    <div style={{ width: '100%', maxWidth: '1000px', padding: '40px 4vw', margin: '0 auto' }}>
-      <h2 style={{ fontSize: 'clamp(1.5rem, 5vw, 2.5rem)', marginBottom: '24px', fontWeight: 600, letterSpacing: '-0.02em' }}>Search Music</h2>
-      
-      <form onSubmit={handleSearch} style={{ display: 'flex', gap: '12px', marginBottom: '40px', width: '100%', flexWrap: 'wrap' }}>
-        <div style={{ position: 'relative', flex: 1 }}>
-          <SearchIcon size={20} style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-          <input 
-            type="text" 
-            placeholder="Search for songs, artists, or albums..." 
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            style={{ 
-              width: '100%',
-              padding: '16px 16px 16px 48px', 
-              borderRadius: '16px', 
-              border: '1px solid rgba(255,255,255,0.08)', 
-              background: 'rgba(255,255,255,0.03)', 
-              color: 'white',
-              fontSize: '1rem',
-              outline: 'none',
-              transition: 'background 0.2s, border-color 0.2s',
-            }}
-            onFocus={(e) => {
-              e.currentTarget.style.background = 'rgba(255,255,255,0.06)';
-              e.currentTarget.style.borderColor = 'rgba(255,255,255,0.15)';
-            }}
-            onBlur={(e) => {
-              e.currentTarget.style.background = 'rgba(255,255,255,0.03)';
-              e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)';
-            }}
-          />
+    <div className="page-enter" style={{ display: 'flex', flexDirection: 'column', gap: '26px', width: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h1 style={{ fontSize: 'clamp(1.75rem, 4vw, 2.4rem)', fontWeight: 800, letterSpacing: '-0.03em' }}>
+              Search
+            </h1>
+            <span
+              className="glass-pill"
+              style={{
+                padding: '4px 10px',
+                borderRadius: '999px',
+                fontSize: '0.72rem',
+                fontWeight: 800,
+                color: 'var(--primary)',
+                borderColor: 'rgba(var(--accent-rgb), 0.35)',
+              }}
+            >
+              {engineLabel}
+            </span>
+          </div>
+          <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginTop: '3px' }}>
+            Stream studio tracks, albums, artists, or moods directly
+          </p>
         </div>
-        <button 
-          type="submit" 
-          className={loading ? "" : "btn-cta"}
-          disabled={loading}
-          style={loading ? {
-            background: 'transparent',
-            border: 'none',
-            color: 'var(--accent-pink)',
+
+        <form
+          onSubmit={handleSubmit}
+          className="glass-pill"
+          style={{
+            flex: '1 1 420px',
+            maxWidth: '720px',
+            borderRadius: '999px',
+            padding: '7px 9px 7px 14px',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'center',
-            minWidth: '140px',
-            cursor: 'default'
-          } : { 
-            borderRadius: '16px', 
-            padding: '0 40px', 
-            fontSize: '1.1rem', 
-            minWidth: '140px', 
-            display: 'flex', 
-            justifyContent: 'center', 
-            alignItems: 'center' 
+            gap: '12px',
+            boxShadow: '0 14px 36px rgba(0,0,0,0.34)',
           }}
         >
-          {loading ? (
-            <SearchIcon size={36} className="search-pulse" />
-          ) : 'Search'}
-        </button>
-      </form>
-
-      {/* Recent Searches List */}
-      {!query.trim() && results.length === 0 && recentSearches.length > 0 && (
-        <div style={{ width: '100%' }}>
-          <h3 style={{ fontSize: '1.2rem', fontWeight: 600, marginBottom: '16px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <SearchIcon size={18} /> Recent Searches
-          </h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {recentSearches.map((sq, i) => (
-              <div 
-                key={i}
-                onClick={() => {
-                  setQuery(sq);
-                  executeSearch(sq, true);
-                  navigate('/search?q=' + encodeURIComponent(sq));
-                }}
-                style={{ 
-                  padding: '16px 20px', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', 
-                  display: 'flex', alignItems: 'center', gap: '16px', cursor: 'pointer',
-                  border: '1px solid rgba(255,255,255,0.04)', transition: 'all 0.2s'
-                }}
-                onMouseEnter={e => {
-                  e.currentTarget.style.background = 'rgba(255,255,255,0.06)';
-                  e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)';
-                  e.currentTarget.style.transform = 'translateX(4px)';
-                }}
-                onMouseLeave={e => {
-                  e.currentTarget.style.background = 'rgba(255,255,255,0.02)';
-                  e.currentTarget.style.borderColor = 'rgba(255,255,255,0.04)';
-                  e.currentTarget.style.transform = 'translateX(0)';
-                }}
-              >
-                <SearchIcon size={18} color="var(--text-muted)" />
-                <span style={{ fontSize: '1.05rem', fontWeight: 500 }}>{sq}</span>
-              </div>
-            ))}
+          <div
+            style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '50%',
+              background: query.trim() ? 'rgba(var(--accent-rgb), 0.18)' : 'rgba(255,255,255,0.06)',
+              color: query.trim() ? 'var(--primary)' : 'var(--text-muted)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              transition: 'all 0.2s ease',
+            }}
+          >
+            {loading ? (
+              <Loader size={18} style={{ animation: 'spinSlow 0.9s linear infinite' }} />
+            ) : (
+              <SearchIcon size={18} />
+            )}
           </div>
+
+          <input
+            type="text"
+            placeholder="Search songs, artists, albums, moods..."
+            value={query}
+            onChange={(e) => handleQueryChange(e.target.value)}
+            style={{
+              flex: 1,
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--text)',
+              fontSize: '0.98rem',
+              fontWeight: 500,
+              outline: 'none',
+              minWidth: 0,
+            }}
+          />
+
+          {query && (
+            <button
+              type="button"
+              onClick={() => handleQueryChange('')}
+              className="glass-circle-btn"
+              style={{ width: '34px', height: '34px' }}
+              aria-label="Clear search"
+            >
+              <X size={16} />
+            </button>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            style={{
+              padding: '10px 20px',
+              borderRadius: '999px',
+              border: 'none',
+              background: 'var(--primary)',
+              color: 'var(--on-primary)',
+              fontWeight: 800,
+              fontSize: '0.86rem',
+              cursor: loading ? 'wait' : 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            {loading ? 'Finding...' : 'Search'}
+          </button>
+        </form>
+      </div>
+
+      {!query.trim() && results.length === 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
+          {/* Compact Inline Recent Searches Strip */}
+          {recentSearches.length > 0 && (
+            <section>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+                <span style={{ fontSize: '0.74rem', fontWeight: 800, letterSpacing: '0.16em', color: 'var(--primary)' }}>
+                  RECENT SEARCHES
+                </span>
+                <button
+                  type="button"
+                  onClick={clearSearchHistory}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--text-muted)',
+                    fontSize: '0.82rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Clear All
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {recentSearches.slice(0, 12).map((item, idx) => (
+                  <button
+                    key={`${item}-${idx}`}
+                    type="button"
+                    onClick={() => handlePickTag(item)}
+                    className="glass-pill"
+                    style={{
+                      borderRadius: '999px',
+                      padding: '8px 14px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      color: 'var(--text)',
+                      fontSize: '0.84rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <History size={13} color="var(--primary)" />
+                    <span>{item}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Rich 8-Card Browse Moods & Genres Visual Grid */}
+          <section>
+            <div style={{ fontSize: '1.15rem', fontWeight: 800, letterSpacing: '-0.01em', marginBottom: '14px' }}>
+              Browse Moods & Genres
+            </div>
+            <div className="search-mood-grid">
+              {BROWSE_CARDS.map((card, idx) => {
+                const Icon = card.Icon;
+                return (
+                  <div
+                    key={card.id}
+                    className="mood-card stagger-item"
+                    onClick={() => handlePickTag(card.query)}
+                    style={{
+                      '--stagger': idx,
+                      minHeight: '132px',
+                      background: card.gradient,
+                      padding: '18px 20px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <Icon
+                      size={74}
+                      style={{
+                        position: 'absolute',
+                        right: '-10px',
+                        bottom: '-14px',
+                        opacity: 0.14,
+                        color: '#ffffff',
+                        transform: 'rotate(-14deg)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', zIndex: 1 }}>
+                      <div
+                        style={{
+                          width: '36px',
+                          height: '36px',
+                          borderRadius: '12px',
+                          background: 'rgba(255,255,255,0.10)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: 'var(--primary)',
+                        }}
+                      >
+                        <Icon size={18} />
+                      </div>
+                      <ChevronRight size={17} color="var(--text-muted)" className="mood-arrow" />
+                    </div>
+                    <div style={{ zIndex: 1, marginTop: '14px' }}>
+                      <div style={{ fontSize: '1.06rem', fontWeight: 800, letterSpacing: '-0.01em' }}>{card.title}</div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '2px' }}>{card.subtitle}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Jump Back In Recent Tracks Shelf */}
+          {recentTracks.length > 0 && (
+            <section>
+              <div style={{ fontSize: '1.15rem', fontWeight: 800, letterSpacing: '-0.01em', marginBottom: '14px' }}>
+                Jump Back In
+              </div>
+              <div className="responsive-track-grid">
+                {recentTracks.slice(0, 6).map((track, idx) => {
+                  const clean = getCleanDisplayTrack(track);
+                  const thumb = getTrackThumb(track, 'mq');
+                  return (
+                    <div
+                      key={`${track.id}-${idx}`}
+                      className="square-track-card stagger-item"
+                      style={{ '--stagger': idx }}
+                      onClick={() => playQueue(recentTracks, idx, true)}
+                    >
+                      <div
+                        style={{
+                          position: 'relative',
+                          width: '100%',
+                          aspectRatio: '16 / 10',
+                          borderRadius: '18px',
+                          overflow: 'hidden',
+                          background: 'var(--surface)',
+                          border: '1px solid var(--glass-border)',
+                          marginBottom: '8px',
+                          boxShadow: '0 10px 24px rgba(0,0,0,0.34)',
+                        }}
+                      >
+                        {thumb ? (
+                          <img
+                            src={thumb}
+                            alt={clean.title}
+                            loading="lazy"
+                            className="card-cover-img"
+                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          />
+                        ) : (
+                          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <Music size={26} color="var(--text-muted)" />
+                          </div>
+                        )}
+                        <div
+                          className="card-hover-play"
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            background: 'rgba(0,0,0,0.36)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: '42px',
+                              height: '42px',
+                              borderRadius: '50%',
+                              background: 'var(--primary)',
+                              color: 'var(--on-primary)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Play size={18} fill="currentColor" style={{ marginLeft: '2px' }} />
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ fontWeight: 700, fontSize: '0.9rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {clean.title}
+                      </div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {clean.artist}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
         </div>
       )}
 
-      {/* Grid Layout for premium visual experience */}
-      <div style={{ 
-        display: 'grid', 
-        gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', 
-        gap: '16px' 
-      }}>
-        {results.map((video) => (
-          <div 
-            key={video.videoId} 
-            style={{ 
-              display: 'flex', 
-              flexDirection: 'column', 
-              padding: '16px', 
-              borderRadius: '16px',
-              background: 'rgba(255,255,255,0.02)',
-              border: '1px solid rgba(255,255,255,0.04)',
-              transition: 'transform 0.2s, background 0.2s, box-shadow 0.2s',
-              cursor: 'pointer'
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = 'rgba(255,255,255,0.05)';
-              e.currentTarget.style.transform = 'translateY(-4px)';
-              e.currentTarget.style.boxShadow = '0 12px 24px rgba(0,0,0,0.3)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'rgba(255,255,255,0.02)';
-              e.currentTarget.style.transform = 'translateY(0)';
-              e.currentTarget.style.boxShadow = 'none';
-            }}
-            onClick={() => {
-              const playlistContext = results.map(v => ({
-                id: v.videoId,
-                title: v.title,
-                artist: v.author,
-                thumb: `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`
-              }));
-              playTrack({
-                id: video.videoId,
-                title: video.title,
-                artist: video.author,
-                thumb: `https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`
-              }, playlistContext);
-            }}
-          >
-            {/* Large Cover Image */}
-            <div style={{ 
-              position: 'relative', 
-              width: '100%', 
-              aspectRatio: '16/9', 
-              borderRadius: '12px', 
-              overflow: 'hidden', 
-              background: '#111',
-              marginBottom: '16px',
-              boxShadow: '0 4px 12px rgba(0,0,0,0.2)'
-            }}>
-              <img 
-                src={`https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`} 
-                alt={video.title} 
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-              />
-              <div style={{ 
-                position: 'absolute', inset: 0, 
-                display: 'flex', alignItems: 'center', justifyContent: 'center', 
-                background: 'rgba(0,0,0,0.5)', opacity: 0, transition: 'opacity 0.2s',
-                backdropFilter: 'blur(2px)'
-              }} className="play-overlay">
-                <div style={{ 
-                  width: '64px', height: '64px', 
-                  borderRadius: '50%', 
-                  background: 'var(--accent-hex, var(--accent-pink))', 
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  boxShadow: '0 4px 12px rgba(var(--accent-rgb), 0.4)'
-                }}>
-                  <Play fill="white" size={24} style={{ marginLeft: '3px' }} />
+      {topTrack && topDisplay && (
+        <div className="search-split-layout">
+          {/* Left Sticky Column: Top Result Card */}
+          <div className="search-sticky-col">
+            <div
+              onClick={() => playQueue(results, 0, true)}
+              className="glass-pill stagger-item mood-card"
+              style={{
+                borderRadius: '26px',
+                padding: '22px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+                cursor: 'pointer',
+                background: 'linear-gradient(145deg, rgba(var(--accent-rgb), 0.16) 0%, var(--glass-surface) 64%)',
+              }}
+            >
+              <div
+                style={{
+                  width: '100%',
+                  maxHeight: '320px',
+                  aspectRatio: isSaavnTrack(topTrack) ? '1 / 1' : '16 / 10',
+                  borderRadius: '18px',
+                  overflow: 'hidden',
+                  background: 'var(--surface-variant)',
+                  boxShadow: '0 14px 30px rgba(0,0,0,0.45)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {getTrackThumb(topTrack, 'hq') ? (
+                  <img
+                    src={getTrackThumb(topTrack, 'hq')}
+                    alt={topDisplay.title}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <Music size={34} color="var(--text-muted)" />
+                )}
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      background: 'var(--primary)',
+                      color: 'var(--on-primary)',
+                      fontSize: '0.64rem',
+                      fontWeight: 800,
+                      letterSpacing: '0.14em',
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                    }}
+                  >
+                    TOP RESULT
+                  </span>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                    {isSaavnTrack(topTrack) ? 'JioSaavn Hi-Fi' : 'YouTube'}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: '1.32rem',
+                    fontWeight: 800,
+                    lineHeight: 1.25,
+                  }}
+                >
+                  {topDisplay.title}
+                </div>
+                <div style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                  {topDisplay.artist}
+                  {topTrack.durationSeconds > 0 ? ` • ${formatTime(topTrack.durationSeconds)}` : ''}
                 </div>
               </div>
-            </div>
-            
-            <div style={{ flex: 1 }}>
-              <h3 style={{ fontSize: '1.05rem', fontWeight: 600, marginBottom: '6px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: '1.3' }}>
-                {video.title}
-              </h3>
-              <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>{video.author}</p>
-            </div>
-            
-            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <div style={{ width: '4px', height: '4px', borderRadius: '50%', background: 'currentColor' }}></div>
-                {formatDuration(video.lengthSeconds)}
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px' }} onClick={(e) => e.stopPropagation()}>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => toggleLike(topTrack)}
+                    className="glass-circle-btn"
+                    style={{ color: likedSongs[topTrack.id] ? 'var(--primary)' : 'var(--text-muted)' }}
+                    aria-label="Like Top Result"
+                  >
+                    <Heart size={18} fill={likedSongs[topTrack.id] ? 'currentColor' : 'none'} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openTrackOptions(topTrack, { trackContext: results })}
+                    className="glass-circle-btn"
+                    aria-label="Top Result Options"
+                  >
+                    <MoreHorizontal size={18} />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => playQueue(results, 0, true)}
+                  style={{
+                    padding: '11px 22px',
+                    borderRadius: '999px',
+                    border: 'none',
+                    background: 'var(--primary)',
+                    color: 'var(--on-primary)',
+                    fontWeight: 800,
+                    fontSize: '0.88rem',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    cursor: 'pointer',
+                    boxShadow: '0 8px 22px rgba(var(--accent-rgb), 0.36)',
+                  }}
+                  aria-label="Play Top Result"
+                >
+                  <Play size={16} fill="currentColor" /> Play
+                </button>
               </div>
-              
-              <button 
-                onClick={(e) => { 
-                  e.stopPropagation(); 
-                  const track = {
-                    id: video.videoId,
-                    title: video.title,
-                    artist: video.author,
-                    thumb: video.videoThumbnails?.[0]?.url || ''
-                  };
-                  addToQueue(track);
-                  e.currentTarget.style.color = '#1DB954';
-                  setTimeout(() => { if (e.currentTarget) e.currentTarget.style.color = 'rgba(255,255,255,0.2)' }, 500);
-                }}
-                style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.2)', cursor: 'pointer', padding: '4px', transition: 'color 0.2s' }}
-                title="Add to Queue"
-                onMouseEnter={(e) => e.currentTarget.style.color = 'white'}
-                onMouseLeave={(e) => e.currentTarget.style.color = 'rgba(255,255,255,0.2)'}
-              >
-                <Plus size={20} />
-              </button>
             </div>
           </div>
-        ))}
-      </div>
-      
-      <style>{`
-        .track-card:hover {
-          background: rgba(255,255,255,0.06) !important;
-          transform: translateY(-8px);
-          box-shadow: 0 24px 48px rgba(0,0,0,0.4);
-          border-color: rgba(255,255,255,0.1) !important;
-        }
-        .track-card:hover .play-overlay {
-          opacity: 1 !important;
-        }
 
-        .search-pulse {
-          animation: searchPulse 1.2s infinite cubic-bezier(0.4, 0, 0.2, 1);
-        }
-
-        @keyframes searchPulse {
-          0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.7; }
-          50% { transform: scale(1.15) rotate(15deg); opacity: 1; filter: drop-shadow(0 0 12px var(--accent-pink)); }
-        }
-      `}</style>
+          {/* Right Wide Column: Numbered Songs Stream */}
+          {remainingTracks.length > 0 && (
+            <div className="glass-pill" style={{ borderRadius: '26px', padding: '18px' }}>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.16em', color: 'var(--text-muted)', marginBottom: '10px', paddingLeft: '8px' }}>
+                SONGS STREAM
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {remainingTracks.map((track, idx) => {
+                  const fullIndex = idx + 1;
+                  return (
+                    <TrackStreamRow
+                      key={`${track.id}-${fullIndex}`}
+                      track={track}
+                      index={fullIndex + 1}
+                      staggerIndex={idx}
+                      isActive={Boolean(activeId && activeId === getTrackId(track))}
+                      isPlaying={isPlaying}
+                      isLiked={Boolean(likedSongs[track.id])}
+                      onPlay={() => playQueue(results, fullIndex, true)}
+                      onToggleLike={toggleLike}
+                      onOpenOptions={(t) => openTrackOptions(t, { trackContext: results })}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

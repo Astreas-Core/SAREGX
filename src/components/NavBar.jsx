@@ -1,166 +1,167 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { auth } from '../firebase';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { Palette, LogOut, Settings, User } from 'lucide-react';
-import { useTheme, THEMES } from '../contexts/ThemeContext';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Home, Search, Library, Settings, Download } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { usePlayer } from '../contexts/PlayerContext';
+import { usePwaInstall } from '../utils/pwaInstall';
+import BottomPlayer from './BottomPlayer';
 
 export default function NavBar() {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [user, setUser] = useState(null);
+  const { currentUser } = useAuth();
+  const { currentTrack, isPlaying, isPlayerOpen, isLyricsOpen, showToast } = usePlayer();
+  const { canInstall, installApp } = usePwaInstall();
+  const location = useLocation();
   const navigate = useNavigate();
-  const { currentTheme, setCurrentTheme } = useTheme();
-  const { likedSongs } = usePlayer();
-  
-  const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
-  const dropdownRef = useRef(null);
-  
-  const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
-  const profileDropdownRef = useRef(null);
+
+  if (!currentUser) return null;
+
+  const isHome = location.pathname === '/' || location.pathname === '/recent';
+  const isSearch = location.pathname.startsWith('/search');
+  const isLibrary = location.pathname.startsWith('/library');
+  const isSettings = location.pathname.startsWith('/settings');
 
   const navItems = [
-    { path: '/', label: 'Home' },
-    { path: '/search', label: 'Search' },
-    { path: '/library', label: 'Library' }
+    { path: '/', label: 'Home', icon: Home, active: isHome },
+    { path: '/search', label: 'Search', icon: Search, active: isSearch },
+    { path: '/library', label: 'Library', icon: Library, active: isLibrary },
   ];
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  // Close dropdowns if clicked outside
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-        setThemeDropdownOpen(false);
-      }
-      if (profileDropdownRef.current && !profileDropdownRef.current.contains(event.target)) {
-        setProfileDropdownOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, [dropdownRef, profileDropdownRef]);
-
-  const toggleMenu = () => {
-    setMenuOpen(!menuOpen);
-  };
-
-  useEffect(() => {
-    if (menuOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = 'auto';
-    }
-    return () => {
-      document.body.style.overflow = 'auto';
-    };
-  }, [menuOpen]);
-
-  const handleLogout = async () => {
-    try {
-      await signOut(auth);
-      navigate('/');
-    } catch (error) {
-      console.error('Logout error:', error);
-    }
-  };
+  const hideBottomDock = isPlayerOpen || isLyricsOpen || isSettings;
+  const userInitial = (currentUser.displayName || currentUser.email || 'S')[0].toUpperCase();
 
   return (
     <>
-      <Link to="/" className="nav-logo-fixed" style={{ position: 'fixed', top: '28px', left: '32px', zIndex: 2000, display: 'flex', alignItems: 'center', gap: '8px', textDecoration: 'none' }}>
-        <img src="/logo.png" alt="Saregx Logo" style={{ width: '32px', height: '32px', objectFit: 'contain' }} />
-        <div style={{
-          background: 'linear-gradient(135deg, var(--accent-hex, var(--accent-pink)), #ffffff)',
-          WebkitBackgroundClip: 'text',
-          WebkitTextFillColor: 'transparent',
-          fontSize: '1.6rem',
-          fontWeight: 900,
-          letterSpacing: '-0.04em'
-        }}>Saregx</div>
-      </Link>
-
-      <nav className="nav-container">
-      
-      <button 
-        className={`menu-toggle ${menuOpen ? 'active' : ''}`}
-        onClick={toggleMenu}
-        aria-label="Toggle menu"
-      >
-        <span></span>
-        <span></span>
-      </button>
-
-      <div className={`nav-menu ${menuOpen ? 'active' : ''}`}>
-        <ul className="nav-links">
-          {navItems.map(item => (
-            <li key={item.path}>
-              <Link 
-                to={item.path} 
-                onClick={() => setMenuOpen(false)}
-                className="nav-item-link"
+      <header className="audiora-topbar">
+        <Link
+          to="/"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            textDecoration: 'none',
+          }}
+        >
+          <div
+            style={{
+              width: '44px',
+              height: '44px',
+              borderRadius: '50%',
+              overflow: 'hidden',
+              border: '1.5px solid rgba(var(--accent-rgb), 0.72)',
+              background: 'var(--surface)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 8px 20px rgba(0,0,0,0.35)',
+              flexShrink: 0,
+            }}
+          >
+            <img src="/logo.png" alt="Saregx" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span
                 style={{
-                  padding: '8px 20px',
-                  borderRadius: '999px',
-                  background: location.pathname === item.path ? 'rgba(255,255,255,0.1)' : 'transparent',
-                  color: location.pathname === item.path ? 'white' : 'var(--text-muted)',
-                  fontWeight: location.pathname === item.path ? 600 : 500,
-                  transition: 'all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)'
+                  fontWeight: 800,
+                  fontSize: '1.22rem',
+                  letterSpacing: '-0.03em',
+                  color: 'var(--text)',
                 }}
               >
-                {item.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <div className="nav-actions">
-          {user ? (
-            <>
-              <button 
-                onClick={() => navigate('/settings')}
-                style={{ 
-                  background: location.pathname === '/settings' ? 'var(--accent-hex, var(--accent-pink))' : 'rgba(255,255,255,0.1)', 
-                  border: location.pathname === '/settings' ? '2px solid white' : '2px solid transparent',
-                  color: location.pathname === '/settings' ? 'black' : 'white', 
-                  cursor: 'pointer', 
-                  width: '38px', height: '38px',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  borderRadius: '50%',
-                  fontWeight: 700,
-                  fontSize: '1.1rem',
-                  transition: 'all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)',
-                  boxShadow: location.pathname === '/settings' ? '0 0 16px rgba(var(--accent-rgb), 0.5)' : 'none'
-                }}
-                title="Profile & Preferences"
-                onMouseEnter={(e) => {
-                  if(location.pathname !== '/settings') {
-                    e.currentTarget.style.background = 'rgba(255,255,255,0.15)';
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  if(location.pathname !== '/settings') {
-                    e.currentTarget.style.background = 'rgba(255,255,255,0.1)';
-                  }
-                }}
-              >
-                {(user.displayName || user.email)[0].toUpperCase()}
-              </button>
-            </>
-          ) : (
-            <>
-              <button className="btn-pill btn-login" onClick={() => { navigate('/login'); setMenuOpen(false); }}>Login</button>
-              <button className="btn-pill btn-signup" onClick={() => { navigate('/login'); setMenuOpen(false); }}>Sign Up</button>
-            </>
+                Saregx
+              </span>
+              {currentTrack && (
+                <div className={`eq-bars ${isPlaying ? 'playing' : 'paused'}`} aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              )}
+            </div>
+            <div
+              style={{
+                fontSize: '0.68rem',
+                fontWeight: 700,
+                letterSpacing: '0.14em',
+                color: 'var(--primary)',
+                textTransform: 'uppercase',
+              }}
+            >
+              Sonic Stream
+            </div>
+          </div>
+        </Link>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {canInstall && (
+            <button
+              type="button"
+              onClick={async () => {
+                const outcome = await installApp();
+                if (outcome === 'accepted') showToast('Saregx app installed!');
+              }}
+              className="glass-pill"
+              style={{
+                borderRadius: '999px',
+                padding: '9px 14px',
+                borderColor: 'rgba(var(--accent-rgb), 0.44)',
+                background: 'rgba(var(--accent-rgb), 0.14)',
+                color: 'var(--primary)',
+                fontWeight: 800,
+                fontSize: '0.8rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                cursor: 'pointer',
+              }}
+              title="Install Saregx as a standalone app"
+            >
+              <Download size={15} />
+              <span>Install App</span>
+            </button>
           )}
+          <button
+            type="button"
+            onClick={() => navigate(isSettings ? '/' : '/settings')}
+            className="glass-circle-btn"
+            style={{
+              borderColor: isSettings ? 'var(--primary)' : 'var(--glass-border)',
+              background: isSettings ? 'var(--primary)' : 'var(--glass-surface)',
+              color: isSettings ? 'var(--on-primary)' : 'var(--text)',
+              fontWeight: 800,
+              fontSize: '0.95rem',
+            }}
+            title="Settings & Theme"
+            aria-label="Settings and Profile"
+          >
+            {isSettings ? <Settings size={19} /> : userInitial}
+          </button>
         </div>
-      </div>
-      </nav>
+      </header>
+
+      {!hideBottomDock && (
+        <div className="audiora-bottom-dock">
+          {currentTrack && <BottomPlayer />}
+
+          <nav className="audiora-nav-pill" aria-label="Primary Navigation">
+            {navItems.map((item) => {
+              const IconComp = item.icon;
+              return (
+                <button
+                  key={item.path}
+                  type="button"
+                  onClick={() => navigate(item.path)}
+                  className={`audiora-nav-btn ${item.active ? 'active' : ''}`}
+                  aria-label={item.label}
+                  aria-current={item.active ? 'page' : undefined}
+                >
+                  <IconComp size={20} strokeWidth={item.active ? 2.4 : 2} />
+                  <span className="audiora-nav-label">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      )}
     </>
   );
 }

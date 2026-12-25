@@ -1,0 +1,53 @@
+export const THEMES = {
+  olive: {
+    id: 'olive',
+    name: 'Olive Neon',
+    subtitle: 'Green-olive charcoal with electric neon lime',
+    bg: '#0F1307',
+    surface: '#181E0C',
+    surfaceVariant: '#232B13',
+    primary: '#C8F526',
+    secondary: '#9AB83B',
+    onPrimary: '#0E1205',
+    text: '#FFFFFF',
+    textMuted: '#A3AB94',
+    ambientGlow: '#4F6912',
+    ambientSoft: '#2D3A0D',
+    glassSurface: 'rgba(32, 39, 18, 0.64)',
+    dockSurface: 'rgba(26, 32, 14, 0.92)',
+    miniPlayerSurface: 'rgba(26, 32, 14, 0.96)',
+    controlSurface: 'rgba(29, 36, 16, 0.68)',
+    topButtonSurface: 'rgba(20, 26, 9, 0.72)',
+    rgb: '200, 245, 38',
+    glowRgb: '79, 105, 18',
+    softRgb: '45, 58, 13',
+  },
+  bw: {
+    id: 'bw',
+    name: 'Classic B&W',
+    subtitle: 'Pure pitch black with crisp white highlights',
+    bg: '#000000',
+    surface: '#111111',
+    surfaceVariant: '#1D1D1D',
+    primary: '#FFFFFF',
+    secondary: '#BDBDBD',
+    onPrimary: '#000000',
+    text: '#FFFFFF',
+    textMuted: '#9E9E9E',
+    ambientGlow: '#3A3A3A',
+    ambientSoft: '#1E1E1E',
+    glassSurface: 'rgba(23, 23, 23, 0.66)',
+    dockSurface: 'rgba(18, 18, 18, 0.94)',
+    miniPlayerSurface: 'rgba(20, 20, 20, 0.96)',
+    controlSurface: 'rgba(29, 29, 29, 0.68)',
+    topButtonSurface: 'rgba(16, 16, 16, 0.72)',
+    rgb: '255, 255, 255',
+    glowRgb: '58, 58, 58',
+    softRgb: '30, 30, 30',
+  },
+};
+
+export function normalizeThemeKey(raw) {
+  if (raw === 'bw' || raw === 'elclasico') return 'bw';
+  return 'olive';
+}

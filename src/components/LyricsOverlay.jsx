@@ -1,346 +1,369 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, ChevronDown, Music, Loader, Play, Pause, SkipBack, SkipForward, Heart, Plus, Minus } from 'lucide-react';
+import {
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Heart,
+  SlidersHorizontal,
+  Shuffle,
+  Repeat,
+  Repeat1,
+  Minimize2,
+} from 'lucide-react';
 import { usePlayer } from '../contexts/PlayerContext';
+import { useTheme } from '../contexts/ThemeContext';
+import { formatTime, getCleanDisplayTrack, getTrackThumb, isSaavnTrack } from '../utils/trackHelpers';
+import LyricsPanel from './LyricsPanel';
 
-export default function LyricsOverlay({ isOpen, onClose }) {
-  const { currentTrack, progress, duration, isPlaying, togglePlay, likedSongs, toggleLike, playNextInQueue, seekTo } = usePlayer();
+export default function LyricsOverlay({ isOpen: propOpen, onClose: propClose }) {
+  const {
+    currentTrack,
+    progress,
+    duration,
+    isPlaying,
+    togglePlay,
+    likedSongs,
+    toggleLike,
+    playNext,
+    playPrev,
+    seekTo,
+    shuffleEnabled,
+    toggleShuffle,
+    repeatMode,
+    toggleRepeatMode,
+    openEq,
+    eqEnabled,
+    eqPreset,
+    isLyricsOpen,
+    closeLyrics,
+  } = usePlayer();
+  const { currentTheme } = useTheme();
 
-  // Toggle body class to hide nav/player on mobile when lyrics are open
+  const effectiveOpen = propOpen !== undefined ? propOpen : isLyricsOpen;
+  const handleClose = propClose || closeLyrics;
+
   useEffect(() => {
-    if (isOpen) {
+    if (effectiveOpen) {
+      document.documentElement.classList.add('lyrics-open');
       document.body.classList.add('lyrics-open');
     } else {
+      document.documentElement.classList.remove('lyrics-open');
       document.body.classList.remove('lyrics-open');
     }
-    return () => document.body.classList.remove('lyrics-open');
-  }, [isOpen]);
-  const [lyrics, setLyrics] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [activeLineIndex, setActiveLineIndex] = useState(-1);
-  const [syncOffset, setSyncOffset] = useState(0); // For manual sync adjustment
-  const containerRef = useRef(null);
-  const lastFetchedTrackRef = useRef(null);
-  
-  const isLiked = currentTrack && likedSongs && likedSongs[currentTrack.id];
-
-  const bgGradient = useMemo(() => {
-    if (!currentTrack?.id) return 'linear-gradient(-45deg, rgba(20,10,40,0.95), rgba(10,30,50,0.95), rgba(40,10,20,0.95), rgba(10,40,30,0.95))';
-    
-    // Hash the video ID to generate stable, unique colors
-    let hash = 0;
-    for (let i = 0; i < currentTrack.id.length; i++) {
-      hash = currentTrack.id.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    
-    // Generate 4 beautifully spaced hues
-    const h1 = Math.abs(hash % 360);
-    const h2 = (h1 + 60) % 360;
-    const h3 = (h1 + 120) % 360;
-    const h4 = (h1 + 180) % 360;
-    
-    // Deep cinematic saturation and lightness for a beautiful dark mode mesh
-    return `linear-gradient(-45deg, hsla(${h1}, 70%, 15%, 0.95), hsla(${h2}, 70%, 15%, 0.95), hsla(${h3}, 70%, 15%, 0.95), hsla(${h4}, 70%, 15%, 0.95))`;
-  }, [currentTrack?.id]);
-
-  useEffect(() => {
-    if (!currentTrack) return;
-
-    // If we already fetched lyrics for this exact track and either succeeded or failed, don't refetch
-    if (lastFetchedTrackRef.current === currentTrack.id && (lyrics.length > 0 || error)) {
-      return;
-    }
-
-    const fetchLyrics = async () => {
-      setLoading(true);
-      setError(null);
-      setLyrics([]);
-      setActiveLineIndex(-1);
-      lastFetchedTrackRef.current = currentTrack.id;
-      
-      try {
-        // Clean up title and artist to drastically improve lyric match rates
-        const cleanTitleStr = (str) => {
-          if (!str) return '';
-          let cleaned = str
-            .replace(/\|.*$/i, '') // Remove anything after | (e.g. | RRR | NTR...)
-            .replace(/\[.*?\]/g, '') // Remove ALL square brackets (e.g. [8K], [Video Song])
-            .replace(/\(.*?\)/g, '') // Remove ALL parentheses
-            .replace(/full video/i, '')
-            .replace(/lyrical video/i, '')
-            .replace(/official video/i, '')
-            .replace(/video song/i, '')
-            .replace(/full song/i, '')
-            .replace(/lyrical/i, '')
-            .replace(/ft\..*$/i, '')
-            .replace(/feat\..*$/i, '')
-            .replace(/^[:\-\s]+/, '') // Remove leading colons, hyphens, and spaces left behind
-            .replace(/[:\-\s]+$/, ''); // Remove trailing colons, hyphens, and spaces
-            
-          // If the title contains " - ", it's usually "Artist - Title", so we extract the title part
-          if (cleaned.includes(' - ')) {
-            const parts = cleaned.split(' - ');
-            // Return everything after the first " - "
-            return parts.slice(1).join(' - ').trim();
-          }
-          return cleaned.trim();
-        };
-
-        const cleanArtistStr = (str) => {
-          if (!str) return '';
-          // Clean common YouTube channel suffixes
-          return str.replace(/ - Topic$/i, '').replace(/VEVO$/i, '').trim();
-        };
-
-        const cleanTitle = cleanTitleStr(currentTrack.title);
-        const cleanArtist = cleanArtistStr(currentTrack.artist);
-
-        // 1. Exact Match Try
-        const url = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(cleanArtist)}&track_name=${encodeURIComponent(cleanTitle)}`;
-        const res = await fetch(url);
-        
-        if (res.ok) {
-          const data = await res.json();
-          if (data.syncedLyrics) return setLyrics(parseLrc(data.syncedLyrics));
-          if (data.plainLyrics) return setLyrics(data.plainLyrics.split('\n').map(l => ({ time: -1, text: l })));
-        }
-
-        // 2. Search API Try (Title + Artist)
-        const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(cleanTitle + ' ' + cleanArtist)}`;
-        const searchRes = await fetch(searchUrl);
-        if (searchRes.ok) {
-          const searchData = await searchRes.json();
-          if (searchData && searchData.length > 0) {
-            const bestMatch = searchData[0];
-            if (bestMatch.syncedLyrics) return setLyrics(parseLrc(bestMatch.syncedLyrics));
-            if (bestMatch.plainLyrics) return setLyrics(bestMatch.plainLyrics.split('\n').map(l => ({ time: -1, text: l })));
-          }
-        }
-
-        // 3. EXTREME FALLBACK: Search JUST by the cleaned title.
-        // Crucial for Indian music because YouTube lists the Record Label (T-Series) as the artist!
-        const ultraCleanTitle = cleanTitleStr(currentTrack.title).replace(/video song/i, '').trim();
-        if (ultraCleanTitle) {
-          const fallbackUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(ultraCleanTitle)}`;
-          const fallbackRes = await fetch(fallbackUrl);
-          if (fallbackRes.ok) {
-            const fallbackData = await fallbackRes.json();
-            if (fallbackData && fallbackData.length > 0) {
-              const bestMatch = fallbackData[0];
-              if (bestMatch.syncedLyrics) return setLyrics(parseLrc(bestMatch.syncedLyrics));
-              if (bestMatch.plainLyrics) return setLyrics(bestMatch.plainLyrics.split('\n').map(l => ({ time: -1, text: l })));
-            }
-          }
-        }
-
-        throw new Error('Lyrics not found in global database');
-      } catch (err) {
-        setError("Looks like this specific track (or remix) doesn't have lyrics in the global database yet!");
-      } finally {
-        setLoading(false);
-      }
+    return () => {
+      document.documentElement.classList.remove('lyrics-open');
+      document.body.classList.remove('lyrics-open');
     };
+  }, [effectiveOpen]);
 
-    fetchLyrics();
-  }, [currentTrack]);
+  if (!effectiveOpen || !currentTrack) return null;
 
-  // Sync lyrics with progress
-  useEffect(() => {
-    if (!lyrics.length || lyrics[0].time === -1 || duration === 0) return;
-    
-    const currentTime = (progress / 100) * duration + syncOffset;
-    
-    // Find the current active line
-    let newIndex = -1;
-    for (let i = 0; i < lyrics.length; i++) {
-      if (currentTime >= lyrics[i].time) {
-        newIndex = i;
-      } else {
-        break;
-      }
-    }
-
-    if (newIndex !== activeLineIndex) {
-      setActiveLineIndex(newIndex);
-    }
-  }, [progress, duration, lyrics, activeLineIndex, syncOffset]);
-
-  // Effect to handle scrolling AFTER the activeLineIndex has rendered
-  useEffect(() => {
-    if (activeLineIndex !== -1 && containerRef.current) {
-      // Find by ID to be absolutely sure we have the newly rendered active line
-      const activeEl = document.getElementById(`lyric-${activeLineIndex}`);
-      if (activeEl) {
-        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    }
-  }, [activeLineIndex]);
-
-  // Simple LRC parser
-  const parseLrc = (lrcString) => {
-    const lines = lrcString.split('\n');
-    const result = [];
-    const timeRegex = /\[(\d{2}):(\d{2})\.(\d{2,3})\]/;
-    
-    lines.forEach(line => {
-      const match = timeRegex.exec(line);
-      if (match) {
-        const minutes = parseInt(match[1]);
-        const seconds = parseInt(match[2]);
-        const ms = parseInt(match[3]);
-        const timeInSeconds = (minutes * 60) + seconds + (ms / 1000);
-        const text = line.replace(timeRegex, '').trim();
-        
-        if (text) {
-          result.push({ time: timeInSeconds, text });
-        }
-      }
-    });
-    
-    return result;
-  };
-
-  // Format duration helper
-  const formatDuration = (seconds) => {
-    if (!seconds) return '0:00';
-    const m = Math.floor(seconds / 60);
-    const s = Math.floor(seconds % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
+  const isLiked = Boolean(likedSongs[currentTrack.id]);
+  const thumb = getTrackThumb(currentTrack, 'hq');
+  const elapsedSeconds = duration > 0 ? (progress / 100) * duration : 0;
+  const display = getCleanDisplayTrack(currentTrack);
+  const saavnTrack = isSaavnTrack(currentTrack);
 
   return createPortal(
-    <div className={`lyrics-overlay ${isOpen ? 'open' : ''}`} style={{
-      position: 'fixed',
-      top: 0, left: 0, right: 0, bottom: 0,
-      background: bgGradient,
-      backgroundSize: '400% 400%',
-      animation: 'gradientBG 15s ease infinite',
-      backdropFilter: 'blur(30px)',
-      WebkitBackdropFilter: 'blur(30px)',
-      zIndex: 10000,
-      color: 'white',
-      display: 'flex',
-      flexDirection: 'column',
-      opacity: isOpen ? 1 : 0,
-      transform: isOpen ? 'translateY(0) scale(1)' : 'translateY(20vh) scale(0.7)',
-      transformOrigin: 'calc(50% + 350px) calc(100% - 40px)', // Exactly where the mic button is
-      pointerEvents: isOpen ? 'auto' : 'none',
-      transition: 'all 0.4s cubic-bezier(0.2, 0.8, 0.2, 1)'
-    }}>
-      {/* Removed Edge Visualizers */}
+    <div
+      className="lyrics-overlay-shell"
+      style={{
+        zIndex: 14000,
+      }}
+    >
+      {/* Fullscreen Reactive Album Art Aura + Faint Ambient Vinyl Watermark */}
+      {thumb && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundImage: `url(${thumb})`,
+            backgroundSize: 'cover',
+            backgroundPosition: 'center',
+            filter: 'blur(96px) saturate(165%)',
+            opacity: currentTheme === 'bw' ? 0.18 : 0.34,
+            transform: 'scale(1.18)',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          pointerEvents: 'none',
+          background:
+            'radial-gradient(circle at 50% 44%, rgba(var(--accent-rgb), 0.14) 0%, transparent 56%), radial-gradient(circle at 50% 96%, rgba(var(--glow-rgb), 0.28) 0%, transparent 64%), linear-gradient(180deg, rgba(6,8,4,0.58) 0%, rgba(4,6,3,0.82) 100%)',
+        }}
+      />
 
-      {/* Header with Sync Offset Controls */}
-      <div style={{ padding: '24px 40px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', zIndex: 10 }}>
-        {lyrics.length > 0 && !error && (
-          lyrics[0]?.time !== -1 ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px', background: 'rgba(0,0,0,0.3)', padding: '8px 16px', borderRadius: '24px', backdropFilter: 'blur(10px)' }}>
-              <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'white' }}>
-                Sync Offset: {syncOffset > 0 ? '+' : ''}{syncOffset.toFixed(1)}s
-              </span>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button 
-                  onClick={() => setSyncOffset(prev => prev - 0.5)} 
-                  style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: 'white', borderRadius: '50%', width: '28px', height: '28px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'background 0.2s' }}
-                  onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.3)'}
-                  onMouseLeave={e => e.currentTarget.style.background = 'rgba(255,255,255,0.15)'}
-                >
-                  <Minus size={14} />
-                </button>
-                <button 
-                  onClick={() => setSyncOffset(prev => prev + 0.5)} 
-                  style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: 'white', borderRadius: '50%', width: '28px', height: '28px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'background 0.2s' }}
-                  onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.3)'}
-                  onMouseLeave={e => e.currentTarget.style.background = 'rgba(255,255,255,0.15)'}
-                >
-                  <Plus size={14} />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', alignItems: 'center', background: 'rgba(0,0,0,0.3)', padding: '8px 16px', borderRadius: '24px', backdropFilter: 'blur(10px)' }}>
-              <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'rgba(255,255,255,0.7)', letterSpacing: '1px', textTransform: 'uppercase' }}>
-                Unsynced Lyrics
-              </span>
-            </div>
-          )
-        )}
+      <div className="lyrics-backdrop-disc" aria-hidden="true">
+        {isPlaying && <div className="lyrics-backdrop-disc-spin" />}
       </div>
 
-      {/* Content */}
-      <div style={{ flex: 1, display: 'flex', overflow: 'hidden', justifyContent: 'center' }}>
-        
-        {/* Centered Lyrics */}
-        <div ref={containerRef} style={{ width: '100%', maxWidth: '1000px', overflowY: 'auto', padding: '100px 40px 200px 40px', scrollBehavior: 'smooth', msOverflowStyle: 'none', scrollbarWidth: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          
-          {loading ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', opacity: 0.5 }}>
-              <Loader className="spin" size={48} style={{ marginBottom: '16px' }} />
-              <p>Finding lyrics...</p>
+      {/* Slim Translucent Top Header */}
+      <header
+        style={{
+          position: 'relative',
+          zIndex: 3,
+          padding: 'max(14px, env(safe-area-inset-top)) 28px 6px 28px',
+          maxWidth: '1440px',
+          width: '100%',
+          margin: '0 auto',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '16px',
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
+          <div
+            style={{
+              width: '48px',
+              height: '48px',
+              borderRadius: '14px',
+              overflow: 'hidden',
+              border: '1px solid rgba(var(--accent-rgb), 0.32)',
+              boxShadow: '0 8px 22px rgba(0,0,0,0.45)',
+              flexShrink: 0,
+            }}
+          >
+            {thumb && (
+              <img src={thumb} alt={display.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            )}
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span
+                style={{
+                  fontWeight: 800,
+                  fontSize: '1.02rem',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {display.title}
+              </span>
+              <span
+                style={{
+                  fontSize: '0.62rem',
+                  fontWeight: 800,
+                  letterSpacing: '0.08em',
+                  padding: '2px 7px',
+                  borderRadius: '999px',
+                  background: saavnTrack ? 'rgba(var(--accent-rgb), 0.18)' : 'rgba(255,255,255,0.1)',
+                  color: saavnTrack ? 'var(--primary)' : 'var(--text-muted)',
+                  flexShrink: 0,
+                }}
+              >
+                {saavnTrack ? 'JIO SAAVN HI-FI' : 'YOUTUBE'}
+              </span>
             </div>
-          ) : error ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', textAlign: 'center' }}>
-              <div style={{ width: '64px', height: '64px', borderRadius: '50%', background: 'rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '24px' }}>
-                <Music size={32} color="rgba(255,255,255,0.5)" />
-              </div>
-              <h3 style={{ fontSize: '2rem', fontWeight: 700, marginBottom: '16px' }}>Instrumental or Unknown</h3>
-              <p style={{ fontSize: '1.2rem', color: 'var(--text-muted)', lineHeight: '1.6' }}>{error}</p>
+            <div
+              style={{
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                color: 'var(--text-muted)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {display.artist}
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '32px', alignItems: 'center', width: '100%' }}>
-              {lyrics.map((line, index) => {
-                const isActive = index === activeLineIndex;
-                const isPast = index < activeLineIndex;
-                const isPlain = line.time === -1;
-                return (
-                  <p 
-                    id={`lyric-${index}`}
-                    key={index}
-                    onClick={() => {
-                      if (line.time !== -1 && duration > 0) {
-                        seekTo((line.time / duration) * 100);
-                      }
-                    }}
-                    className={isActive ? 'lyric-line-active' : ''}
-                    style={{ 
-                      fontSize: '2.5rem', 
-                      fontWeight: isActive ? 800 : 600,
-                      color: isActive ? '#ffffff' : (isPlain ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.4)'),
-                      margin: 0,
-                      textAlign: 'center',
-                      transition: 'all 0.6s cubic-bezier(0.16, 1, 0.3, 1)',
-                      lineHeight: 1.4,
-                      filter: !isActive && !isPlain ? (isPast ? 'blur(1.5px)' : 'none') : 'none',
-                      transform: isActive ? 'scale(1.15)' : 'scale(1)',
-                      transformOrigin: 'center center',
-                      textShadow: isActive ? '0 0 40px rgba(255,255,255,0.4)' : 'none',
-                      opacity: isActive ? 1 : (isPast ? 0.4 : 0.6),
-                      cursor: isPlain ? 'default' : 'pointer'
-                    }}
-                    onMouseEnter={(e) => {
-                      if (!isPlain) e.currentTarget.style.color = '#ffffff';
-                    }}
-                    onMouseLeave={(e) => {
-                      if (!isPlain && !isActive) e.currentTarget.style.color = 'rgba(255,255,255,0.4)';
-                    }}
-                  >
-                    {line.text}
-                  </p>
-                );
-              })}
-            </div>
-          )}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={openEq}
+            className="glass-pill"
+            style={{
+              padding: '7px 13px',
+              borderRadius: '999px',
+              borderColor: eqEnabled ? 'rgba(var(--accent-rgb), 0.45)' : 'var(--glass-border)',
+              color: eqEnabled ? 'var(--primary)' : 'var(--text-muted)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '0.76rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <SlidersHorizontal size={14} />
+            <span>{eqEnabled && eqPreset !== 'Flat' ? `EQ · ${eqPreset}` : 'Equalizer'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleLike(currentTrack)}
+            className="glass-circle-btn"
+            style={{
+              width: '40px',
+              height: '40px',
+              color: isLiked ? 'var(--primary)' : 'var(--text-muted)',
+              borderColor: isLiked ? 'rgba(var(--accent-rgb), 0.45)' : 'var(--glass-border)',
+            }}
+            aria-label="Like Song"
+          >
+            <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleClose}
+            className="glass-circle-btn"
+            style={{ width: '40px', height: '40px' }}
+            title="Minimize Lyrics"
+            aria-label="Minimize Lyrics"
+          >
+            <Minimize2 size={17} />
+          </button>
+        </div>
+      </header>
+
+      {/* Full-Canvas Edge-to-Edge Open Maxed Lyrics Stage (Zero Cramped Box Cage) */}
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 2,
+          flex: 1,
+          minHeight: 0,
+          width: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        <LyricsPanel key={currentTrack.id} track={currentTrack} progress={progress} duration={duration} seekTo={seekTo} />
+      </div>
+
+      {/* Slim Floating Concert Transport Pill at Bottom */}
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 3,
+          width: '100%',
+          maxWidth: '680px',
+          margin: '0 auto',
+          padding: '4px 20px max(18px, env(safe-area-inset-bottom)) 20px',
+          flexShrink: 0,
+        }}
+      >
+        <div
+          className="glass-pill"
+          style={{
+            borderRadius: '32px',
+            padding: '10px 18px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexWrap: 'wrap',
+            rowGap: '10px',
+            columnGap: '14px',
+            boxShadow: '0 18px 42px rgba(0, 0, 0, 0.56)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={toggleShuffle}
+              className="glass-circle-btn"
+              style={{
+                width: '32px',
+                height: '32px',
+                color: shuffleEnabled ? 'var(--primary)' : 'var(--text-muted)',
+                borderColor: shuffleEnabled ? 'var(--primary)' : 'transparent',
+                background: 'transparent',
+              }}
+              aria-label="Shuffle"
+            >
+              <Shuffle size={14} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => playPrev(true)}
+              className="glass-circle-btn"
+              style={{ width: '36px', height: '36px', background: 'rgba(255,255,255,0.06)' }}
+              aria-label="Previous"
+            >
+              <SkipBack size={16} fill="currentColor" />
+            </button>
+
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '50%',
+                border: 'none',
+                background: 'var(--primary)',
+                color: 'var(--on-primary)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                boxShadow: '0 6px 20px rgba(var(--accent-rgb), 0.38)',
+              }}
+            >
+              {isPlaying ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" style={{ marginLeft: '2px' }} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => playNext(false)}
+              className="glass-circle-btn"
+              style={{ width: '36px', height: '36px', background: 'rgba(255,255,255,0.06)' }}
+              aria-label="Next"
+            >
+              <SkipForward size={16} fill="currentColor" />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleRepeatMode}
+              className="glass-circle-btn"
+              style={{
+                width: '32px',
+                height: '32px',
+                color: repeatMode !== 'off' ? 'var(--primary)' : 'var(--text-muted)',
+                borderColor: repeatMode !== 'off' ? 'var(--primary)' : 'transparent',
+                background: 'transparent',
+              }}
+              aria-label="Repeat"
+            >
+              {repeatMode === 'one' ? <Repeat1 size={14} /> : <Repeat size={14} />}
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 180px', minWidth: '160px' }}>
+            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', minWidth: '34px' }}>
+              {formatTime(elapsedSeconds)}
+            </span>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="0.2"
+              value={Math.min(100, Math.max(0, progress))}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              style={{ flex: 1, minWidth: 0, width: '100%', accentColor: 'var(--primary)', cursor: 'pointer' }}
+              aria-label="Seek Track"
+            />
+            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', minWidth: '34px', textAlign: 'right' }}>
+              {formatTime(duration)}
+            </span>
+          </div>
         </div>
       </div>
-
-      <style>{`
-        @keyframes gradientBG {
-          0% { background-position: 0% 50%; }
-          50% { background-position: 100% 50%; }
-          100% { background-position: 0% 50%; }
-        }
-        ::-webkit-scrollbar { display: none; }
-      `}</style>
     </div>,
     document.body
   );

@@ -1,563 +1,676 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Play, Heart, Sparkles, Search as SearchIcon, Zap, Music } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import {
+  Play,
+  Heart,
+  Sparkles,
+  Search as SearchIcon,
+  ChevronRight,
+  RefreshCw,
+  MoreHorizontal,
+  Flame,
+  Dumbbell,
+  Car,
+  Sun,
+  Moon,
+  Music,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlayer } from '../contexts/PlayerContext';
-import { useTheme } from '../contexts/ThemeContext';
-import { db } from '../firebase';
-import { collection, query, orderBy, limit, onSnapshot } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
-import { searchYouTubeMultiple } from '../utils/youtubeSearch';
+import { searchMusicCatalog } from '../utils/musicEngine';
+import { getCleanDisplayTrack, getTrackId, getTrackThumb, normalizeTrack } from '../utils/trackHelpers';
 
 let cachedRecommendations = [];
-let cachedMood = 'All';
+let cachedFeedKey = 'For You';
 let hasLoadedRecommendations = false;
+
+const DISCOVER_MOODS = [
+  {
+    id: 'top-hits',
+    label: 'Top Hits',
+    query: 'top hits',
+    subtitle: 'Trending global soundtracks & viral anthems',
+    badge: 'FEATURED MIX',
+    gradient: 'linear-gradient(135deg, rgba(var(--accent-rgb), 0.22) 0%, rgba(var(--glow-rgb), 0.36) 48%, var(--surface) 100%)',
+    Icon: Flame,
+  },
+  {
+    id: 'workout',
+    label: 'Workout',
+    query: 'workout mix',
+    subtitle: 'High energy beats',
+    gradient: 'linear-gradient(135deg, rgba(255, 110, 64, 0.22) 0%, var(--surface) 100%)',
+    Icon: Dumbbell,
+  },
+  {
+    id: 'commute',
+    label: 'Commute',
+    query: 'lofi commute',
+    subtitle: 'Smooth chill rides',
+    gradient: 'linear-gradient(135deg, rgba(64, 185, 255, 0.20) 0%, var(--surface) 100%)',
+    Icon: Car,
+  },
+  {
+    id: 'feel-good',
+    label: 'Feel Good',
+    query: 'feel good songs',
+    subtitle: 'Uplifting vibes',
+    gradient: 'linear-gradient(135deg, rgba(var(--accent-rgb), 0.18) 0%, var(--surface) 100%)',
+    Icon: Sun,
+  },
+  {
+    id: 'relax',
+    label: 'Relax',
+    query: 'relaxing music',
+    subtitle: 'Unwind & focus',
+    gradient: 'linear-gradient(135deg, rgba(164, 128, 255, 0.20) 0%, var(--surface) 100%)',
+    Icon: Moon,
+  },
+];
+
+const FEED_FILTERS = ['For You', 'Chill', 'Focus', 'Workout', 'Late Night'];
+
+function getGreeting() {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return 'Good Morning!';
+  if (hour >= 12 && hour < 17) return 'Good Afternoon!';
+  if (hour >= 17 && hour < 22) return 'Good Evening!';
+  return 'Good Night!';
+}
 
 export default function Home() {
   const { currentUser } = useAuth();
-  const { playTrack, toggleLike, likedSongs, isPlaying, currentTrack } = usePlayer();
-  const { currentTheme } = useTheme();
+  const {
+    playQueue,
+    toggleLike,
+    likedSongs,
+    recentTracks,
+    recentSearches,
+    libraryReady,
+    openTrackOptions,
+    currentTrack,
+    musicEngine,
+    saavnQuality,
+  } = usePlayer();
   const navigate = useNavigate();
 
-  const userName = currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Music Lover';
+  const userName = currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Listener';
 
-  const [recentTracks, setRecentTracks] = useState([]);
-  const [recentSearches, setRecentSearches] = useState([]);
-  const [loading, setLoading] = useState(true);
-  
   const [recommendations, setRecommendations] = useState(cachedRecommendations);
-  const [loadingRecommendations, setLoadingRecommendations] = useState(!hasLoadedRecommendations);
-  const [selectedMood, setSelectedMood] = useState(cachedMood);
+  const [loadingRecommendations, setLoadingRecommendations] = useState(false);
+  const [selectedFilter, setSelectedFilter] = useState(cachedFeedKey);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
-  
-  const barsRef = useRef([]);
-  const animationRef = useRef(null);
-  
-  const moods = ['All', 'Chill', 'Focus', 'Workout', 'Late Night'];
 
-  const getGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour >= 5 && hour < 12) return 'Good morning';
-    if (hour >= 12 && hour < 17) return 'Good afternoon';
-    if (hour >= 17 && hour < 22) return 'Good evening';
-    return 'Good night';
-  };
+  const quickTracks = useMemo(() => {
+    const likedList = Object.values(likedSongs || {}).map((t) => normalizeTrack(t)).filter(Boolean);
+    const seen = new Set();
+    const merged = [];
+    for (const track of [...recentTracks, ...likedList]) {
+      if (track && !seen.has(track.id)) {
+        seen.add(track.id);
+        merged.push(track);
+      }
+      if (merged.length >= 12) break;
+    }
+    return merged;
+  }, [recentTracks, likedSongs]);
 
   useEffect(() => {
-    if (!currentUser) return;
+    if (!libraryReady) return;
 
-    // Listen to Play History
-    const historyQ = query(collection(db, 'users', currentUser.uid, 'history'), orderBy('playedAt', 'desc'), limit(50));
-    const unsubscribeHistory = onSnapshot(historyQ, (snapshot) => {
-      const tracks = [];
-      const seenIds = new Set();
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        if (!seenIds.has(data.id)) {
-          seenIds.add(data.id);
-          tracks.push(data);
-        }
-      });
-      setRecentTracks(tracks);
-    }, (error) => {
-      console.error("Error fetching play history:", error);
-    });
-
-    // Listen to Search History
-    const searchesQ = query(collection(db, 'users', currentUser.uid, 'searches'), orderBy('searchedAt', 'desc'), limit(20));
-    const unsubscribeSearches = onSnapshot(searchesQ, (snapshot) => {
-      const searches = [];
-      const seenQueries = new Set();
-      snapshot.forEach(doc => {
-        const data = doc.data();
-        const q = data.query.toLowerCase();
-        if (!seenQueries.has(q)) {
-          seenQueries.add(q);
-          searches.push(data.query);
-        }
-      });
-      setRecentSearches(searches);
-      setLoading(false);
-    }, (error) => {
-      console.error("Error fetching searches:", error);
-      setLoading(false);
-    });
-
-    return () => {
-      unsubscribeHistory();
-      unsubscribeSearches();
-    };
-  }, [currentUser]);
-
-  // --- Recommendation Engine ---
-  useEffect(() => {
-    if (loading) return;
-
-    // Fast-path: Skip fetching if we already have valid cached recommendations
-    // unless the user explicitly changed the mood or clicked the Refresh button
-    if (hasLoadedRecommendations && selectedMood === cachedMood && refreshTrigger === 0) {
-      setRecommendations(cachedRecommendations);
-      setLoadingRecommendations(false);
+    const feedCacheKey = `${musicEngine}:${saavnQuality}:${selectedFilter}`;
+    if (hasLoadedRecommendations && feedCacheKey === cachedFeedKey && refreshTrigger === 0) {
       return;
     }
 
-    if (recentTracks.length === 0 && Object.keys(likedSongs || {}).length === 0 && selectedMood === 'All') {
-      setLoadingRecommendations(false);
+    const likedList = Object.values(likedSongs || {});
+    if (recentTracks.length === 0 && likedList.length === 0 && selectedFilter === 'For You') {
       return;
     }
 
-    let mounted = true;
-    
-    const fetchRecommendations = async () => {
+    let active = true;
+
+    const loadRecommendations = async () => {
       setLoadingRecommendations(true);
       try {
-        let uniqueRecs = [];
+        const uniqueRecs = [];
         const seenRecIds = new Set();
         const seenTitles = new Set();
         const artistCounts = {};
-        const historyIds = new Set(recentTracks.map(t => t.id));
+        const historyIds = new Set(recentTracks.map((t) => t.id));
 
-        const normalizeTitle = (title) => {
-          return title.toLowerCase()
-            .replace(/\([^)]*\)/g, '') // Remove (Official Video)
-            .replace(/\[[^\]]*\]/g, '') // Remove [Lyrics]
+        const normalizeTitle = (title) =>
+          title
+            .toLowerCase()
+            .replace(/\([^)]*\)/g, '')
+            .replace(/\[[^\]]*\]/g, '')
             .replace(/official video|lyric video|audio|full video|4k|8d|slowed|reverb/g, '')
-            .split('-')[0] // Take only the part before a dash
-            .replace(/[^a-z0-9\s]/g, '') // Remove special characters
+            .split('-')[0]
+            .replace(/[^a-z0-9\s]/g, '')
             .trim();
-        };
 
-        const addRecommendation = (rec) => {
-          if (uniqueRecs.length >= 12) return false;
-          if (historyIds.has(rec.videoId) || seenRecIds.has(rec.videoId)) return true;
-          
-          const t = rec.title.toLowerCase();
-          const a = rec.author.toLowerCase();
-          const isBad = t.includes('vlog') || t.includes('podcast') || t.includes('interview') || t.includes('reaction') || t.includes('review') || t.includes('investigat') || t.includes('show') || t.includes('comedy') || t.includes('funny') || t.includes('prank') || t.includes('stand up') || t.includes('unboxing') || t.includes('tutorial') || t.includes('how to') || a.includes('comedy') || a.includes('vlog') || a.includes('mrwhosetheboss') || a.includes('tanmay');
-          
-          if (isBad) return true;
+        const tryPush = (rec) => {
+          const norm = normalizeTrack(rec);
+          if (!norm || uniqueRecs.length >= 12) return;
+          const recId = getTrackId(norm);
+          if (!recId || historyIds.has(norm.id) || historyIds.has(recId) || seenRecIds.has(recId)) return;
 
-          const normTitle = normalizeTitle(rec.title);
-          // Deduplication: if we've seen this normalized title before, skip it
-          if (seenTitles.has(normTitle)) return true;
+          const t = (norm.title || '').toLowerCase();
+          const a = (norm.artist || '').toLowerCase();
+          if (
+            t.includes('vlog') ||
+            t.includes('podcast') ||
+            t.includes('interview') ||
+            t.includes('reaction') ||
+            t.includes('unboxing') ||
+            a.includes('comedy')
+          ) {
+            return;
+          }
 
-          // Per-Artist Limiting: max 2 songs per artist
-          const artistCount = artistCounts[rec.author] || 0;
-          if (artistCount >= 2) return true;
+          const normTitle = normalizeTitle(norm.title || '');
+          if (!normTitle || seenTitles.has(normTitle)) return;
 
-          seenRecIds.add(rec.videoId);
+          const artistCount = artistCounts[norm.artist] || 0;
+          if (artistCount >= 2) return;
+
+          seenRecIds.add(recId);
           seenTitles.add(normTitle);
-          artistCounts[rec.author] = artistCount + 1;
+          artistCounts[norm.artist] = artistCount + 1;
 
-          uniqueRecs.push({
-            id: rec.videoId,
-            title: rec.title,
-            artist: rec.author,
-            thumb: rec.videoThumbnails?.[0]?.url || `https://i.ytimg.com/vi/${rec.videoId}/mqdefault.jpg`
-          });
-          return true;
+          uniqueRecs.push(norm);
         };
 
-        if (selectedMood !== 'All') {
-          // Fetch via search based on mood
-          const query = `${selectedMood} music playlist 2024`.trim();
-          try {
-            const data = await searchYouTubeMultiple(query);
-            if (data && data.length > 0) {
-              for (const rec of data) {
-                if (uniqueRecs.length >= 12) break;
-                addRecommendation(rec);
-              }
-            }
-          } catch(e) {
-            console.warn("Recommendation search failed", e);
-          }
+        if (selectedFilter !== 'For You') {
+          const data = await searchMusicCatalog(`${selectedFilter} music mix`, musicEngine, saavnQuality);
+          data.forEach(tryPush);
         } else {
-          // 1. Shuffled Liked & History Seeds
-          const likedTracks = Object.values(likedSongs || {});
-          const historyTracks = [...recentTracks];
-          
-          // Weighted Seed Pool
-          const allPotentialSeedTracks = [];
-          const seenSeedIds = new Set();
-          for (const t of [...likedTracks, ...historyTracks]) {
-            if (!seenSeedIds.has(t.id)) {
-              seenSeedIds.add(t.id);
-              allPotentialSeedTracks.push(t);
-            }
-          }
-          const shuffledSeedTracks = allPotentialSeedTracks.sort(() => 0.5 - Math.random());
-          const seeds = shuffledSeedTracks.slice(0, 3); // Take up to 3 track seeds
+          const seeds = [...likedList, ...recentTracks]
+            .filter((t, i, arr) => t?.artist && arr.findIndex((x) => x.id === t.id) === i)
+            .sort(() => 0.5 - Math.random())
+            .slice(0, 3);
 
-          // 2. Shuffled Search Queries
-          const shuffledSearches = [...recentSearches].sort(() => 0.5 - Math.random());
-          const searchSeeds = shuffledSearches.slice(0, 1);
-          
-          // Fetch related videos for the track seeds
-          for (const seedTrack of seeds) {
+          for (const seed of seeds) {
             if (uniqueRecs.length >= 12) break;
-            try {
-              // Broader search query for better variety
-              const q = `${seedTrack.artist} mix`;
-              const data = await searchYouTubeMultiple(q);
-              if (data && data.length > 0) {
-                // Shuffle data to get variety across the artist's discography
-                const shuffledData = data.sort(() => 0.5 - Math.random());
-                for (const rec of shuffledData) {
-                  if (uniqueRecs.length >= 12) break;
-                  addRecommendation(rec);
-                }
-              }
-            } catch(e) {}
+            const data = await searchMusicCatalog(`${seed.artist} mix`, musicEngine, saavnQuality);
+            data.sort(() => 0.5 - Math.random()).forEach(tryPush);
           }
 
-          // Fetch search results for the random search seeds
-          for (const queryStr of searchSeeds) {
-            if (uniqueRecs.length >= 12) break;
-            const musicQuery = `${queryStr} songs`;
-            try {
-              const data = await searchYouTubeMultiple(musicQuery);
-              if (data && data.length > 0) {
-                const shuffledData = data.sort(() => 0.5 - Math.random());
-                for (const rec of shuffledData) {
-                  if (uniqueRecs.length >= 12) break;
-                  addRecommendation(rec);
-                }
-              }
-            } catch(e) {}
+          if (uniqueRecs.length < 8 && recentSearches.length > 0) {
+            const q = recentSearches[Math.floor(Math.random() * recentSearches.length)];
+            const data = await searchMusicCatalog(`${q} songs`, musicEngine, saavnQuality);
+            data.forEach(tryPush);
           }
         }
-        
-        const finalRecs = uniqueRecs;
-        
-        if (mounted) {
-          // Update global cache so they persist across unmounts
-          cachedRecommendations = finalRecs;
-          cachedMood = selectedMood;
-          hasLoadedRecommendations = true;
-          
-          setRecommendations(finalRecs);
-          setLoadingRecommendations(false);
-        }
+
+        if (!active) return;
+        cachedRecommendations = uniqueRecs;
+        cachedFeedKey = feedCacheKey;
+        hasLoadedRecommendations = true;
+        setRecommendations(uniqueRecs);
       } catch (err) {
-        if (mounted) setLoadingRecommendations(false);
+        console.warn('Recommendation fetch failed:', err);
+      } finally {
+        if (active) setLoadingRecommendations(false);
       }
     };
-    
-    fetchRecommendations();
-    return () => { mounted = false; };
-  }, [loading, selectedMood, refreshTrigger]);
 
-  // --- Pseudo-Random Beat Reactive Visualizer ---
-  useEffect(() => {
-    if (!isPlaying) {
-      if (animationRef.current) cancelAnimationFrame(animationRef.current);
-      // Reset bars to idle state smoothly
-      barsRef.current.forEach(bar => {
-        if (bar) bar.style.height = '10%';
-      });
-      return;
-    }
-
-    let targets = Array(15).fill(10);
-    let currents = Array(15).fill(10);
-    let lastUpdate = 0;
-
-    const animate = (time) => {
-      // Every 120ms, pick new target heights to simulate beat hits
-      if (time - lastUpdate > 120) {
-        for (let i = 0; i < 15; i++) {
-          // Bass bars (edges) jump higher, treble (middle) jumps less
-          const distFromCenter = Math.abs((15 / 2) - i);
-          const isBass = distFromCenter > 4;
-          
-          const baseHeight = isBass ? 30 : 15;
-          const randomSpike = Math.random() * (isBass ? 70 : 50);
-          
-          targets[i] = baseHeight + randomSpike;
-          if (targets[i] > 100) targets[i] = 100;
-        }
-        lastUpdate = time;
-      }
-
-      // Smoothly interpolate (lerp) current heights toward target heights
-      for (let i = 0; i < 15; i++) {
-        currents[i] += (targets[i] - currents[i]) * 0.25; 
-        const bar = barsRef.current[i];
-        if (bar) {
-          bar.style.height = `${currents[i]}%`;
-        }
-      }
-
-      animationRef.current = requestAnimationFrame(animate);
-    };
-
-    animationRef.current = requestAnimationFrame(animate);
-
+    loadRecommendations();
     return () => {
-      if (animationRef.current) cancelAnimationFrame(animationRef.current);
+      active = false;
     };
-  }, [isPlaying]);
+  }, [libraryReady, selectedFilter, refreshTrigger, musicEngine, saavnQuality, likedSongs, recentTracks, recentSearches]);
 
-  if (loading) {
-    return <div style={{ padding: '40px 4vw', color: 'var(--text-muted)' }}>Loading your dashboard...</div>;
-  }
+  const featuredMood = DISCOVER_MOODS[0];
+  const gridMoods = DISCOVER_MOODS.slice(1);
+  const FeaturedIcon = featuredMood.Icon;
+  const hasRecent = recentTracks.length > 0;
+  const playingDisplay = currentTrack ? getCleanDisplayTrack(currentTrack) : null;
 
   return (
-    <div style={{ width: '100%', padding: '40px 4vw', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '32px' }}>
-      
-      {/* Vibe Hero Section */}
-      <div 
-        className="vibe-hero"
+    <div className="page-enter" style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
+      {/* Clean Editorial Header */}
+      <section
         style={{
-          height: 'auto',
-          minHeight: '200px',
-          borderRadius: '24px',
-          padding: '40px',
+          paddingBottom: '18px',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
           display: 'flex',
-          flexDirection: 'column',
+          alignItems: 'flex-end',
           justifyContent: 'space-between',
-          position: 'relative',
-          overflow: 'hidden',
-          boxShadow: '0 24px 48px rgba(var(--accent-rgb), 0.15)',
-          background: isPlaying ? 'linear-gradient(135deg, rgba(var(--accent-rgb),0.3) 0%, rgba(45,34,82,0.6) 100%)' : 'linear-gradient(135deg, rgba(255,255,255,0.05) 0%, rgba(255,255,255,0.01) 100%)',
-          border: '1px solid rgba(255,255,255,0.05)',
-          transition: 'background 1s ease'
+          flexWrap: 'wrap',
+          gap: '14px',
         }}
       >
-        {/* Animated Background Mesh */}
-        <div className="mesh-bg" style={{ position: 'absolute', inset: -50, zIndex: 0, opacity: isPlaying ? 0.8 : 0.2 }}></div>
-
-        <div style={{ position: 'relative', zIndex: 1 }}>
-          <h1 style={{ fontSize: 'clamp(1.6rem, 5vw, 2.5rem)', fontWeight: 800, letterSpacing: '-0.02em', margin: 0, textShadow: '0 4px 12px rgba(0,0,0,0.3)' }}>
-            {getGreeting()}, <span style={{ color: isPlaying ? '#fff' : 'var(--accent-pink)' }}>{userName}</span>
+        <div>
+          <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', fontWeight: 500 }}>{getGreeting()}</p>
+          <h1 style={{ fontSize: 'clamp(1.85rem, 3.6vw, 2.55rem)', fontWeight: 800, letterSpacing: '-0.03em' }}>
+            Welcome back, <span style={{ color: 'var(--primary)' }}>{userName}</span>
           </h1>
-          <p style={{ fontSize: 'clamp(0.85rem, 2vw, 1.2rem)', color: 'rgba(255,255,255,0.7)', marginTop: '8px', wordBreak: 'break-word' }}>
-            {isPlaying ? `Currently vibe-ing to ${currentTrack?.title}` : 'Ready to start your session?'}
-          </p>
         </div>
-
-        {/* Audio Visualizer */}
-        <div style={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'flex-end', gap: '6px', height: '60px', opacity: isPlaying ? 1 : 0, transition: 'opacity 0.4s ease' }}>
-          {[...Array(15)].map((_, i) => (
-            <div 
-              key={i} 
-              ref={el => barsRef.current[i] = el}
-              style={{
-                width: '8px',
-                background: isPlaying ? 'var(--accent-pink)' : 'rgba(255,255,255,0.1)',
-                borderRadius: '4px',
-                height: '10%',
-                transition: isPlaying ? 'none' : 'height 0.5s ease',
-                willChange: 'height'
-              }}
-            ></div>
-          ))}
-        </div>
-      </div>
-
-      {/* Mood Selector & Recommendations */}
-      <div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Zap size={24} color="var(--accent-pink)" />
-            <h3 style={{ fontSize: '1.5rem', fontWeight: 700, margin: 0 }}>Recommended for You</h3>
+        {playingDisplay && (
+          <div
+            className="glass-pill"
+            style={{
+              padding: '8px 16px',
+              borderRadius: '999px',
+              fontSize: '0.82rem',
+              color: 'var(--text-muted)',
+              maxWidth: '380px',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            Playing: <strong style={{ color: 'var(--text)' }}>{playingDisplay.title}</strong>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
-            {/* Interactive Mood Pills */}
-            <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '4px' }} className="hide-scrollbar">
-              {moods.map(mood => (
-                <button
-                  key={mood}
-                  onClick={() => setSelectedMood(mood)}
-                  style={{
-                    padding: '8px 20px',
-                    borderRadius: '999px',
-                    border: 'none',
-                    fontSize: '0.95rem',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    background: selectedMood === mood ? 'var(--accent-pink)' : 'rgba(255,255,255,0.05)',
-                    color: selectedMood === mood ? (currentTheme === 'elclasico' ? 'black' : 'white') : 'var(--text-muted)',
-                    transition: 'all 0.2s',
-                    boxShadow: selectedMood === mood ? '0 4px 16px rgba(var(--accent-rgb), 0.4)' : 'none'
-                  }}
-                >
-                  {mood}
-                </button>
-              ))}
+        )}
+      </section>
+
+      {/* Recently Played Full-Width Grid */}
+      {quickTracks.length > 0 ? (
+        <section>
+          <SectionHeader
+            title={hasRecent ? 'Recently Played' : 'Liked Tracks'}
+            actionLabel="See all"
+            onAction={() => navigate(hasRecent ? '/recent' : '/library')}
+          />
+          <div className="responsive-track-grid">
+            {quickTracks.slice(0, 7).map((track, idx) => (
+              <SquareTrackCard
+                key={`${track.id}-${idx}`}
+                track={track}
+                staggerIndex={idx}
+                isLiked={Boolean(likedSongs[track.id])}
+                onPlay={() => playQueue(quickTracks, idx, true)}
+                onToggleLike={() => toggleLike(track)}
+                onOpenOptions={() => openTrackOptions(track, { trackContext: quickTracks })}
+              />
+            ))}
+          </div>
+        </section>
+      ) : (
+        <section
+          onClick={() => navigate('/search')}
+          className="glass-pill"
+          style={{
+            borderRadius: '24px',
+            padding: '22px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '16px',
+            cursor: 'pointer',
+          }}
+        >
+          <div
+            style={{
+              width: '50px',
+              height: '50px',
+              borderRadius: '50%',
+              background: 'var(--primary)',
+              color: 'var(--on-primary)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <SearchIcon size={22} />
+          </div>
+          <div>
+            <h2 style={{ fontSize: '1.1rem', fontWeight: 800 }}>Find your first track</h2>
+            <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginTop: '3px' }}>
+              Search any song, paste a Spotify link, or explore the curated moods below.
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* Full-Width Bento Discover Moods */}
+      <section>
+        <SectionHeader
+          title="Discover Moods"
+          actionLabel="Explore Search"
+          onAction={() => navigate(`/search?q=${encodeURIComponent(featuredMood.query)}`)}
+        />
+
+        <div className="home-moods-bento">
+          <div
+            className="mood-card"
+            onClick={() => navigate(`/search?q=${encodeURIComponent(featuredMood.query)}`)}
+            style={{
+              minHeight: '264px',
+              background: featuredMood.gradient,
+              padding: '26px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+            }}
+          >
+            <svg
+              viewBox="0 0 220 220"
+              style={{
+                position: 'absolute',
+                right: '-24px',
+                top: '-24px',
+                width: '230px',
+                height: '230px',
+                opacity: 0.25,
+                pointerEvents: 'none',
+              }}
+            >
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--primary)" strokeWidth="1.2" />
+              <circle cx="110" cy="110" r="64" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="1" />
+              <circle cx="110" cy="110" r="36" fill="none" stroke="var(--primary)" strokeWidth="1.2" />
+            </svg>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', zIndex: 1 }}>
+              <span
+                style={{
+                  background: 'var(--primary)',
+                  color: 'var(--on-primary)',
+                  fontSize: '0.68rem',
+                  fontWeight: 800,
+                  letterSpacing: '0.12em',
+                  padding: '5px 11px',
+                  borderRadius: '999px',
+                }}
+              >
+                {featuredMood.badge}
+              </span>
+              <FeaturedIcon size={24} color="var(--primary)" />
             </div>
 
-            {/* Refresh Feed Button */}
-            <button 
-              onClick={() => setRefreshTrigger(t => t + 1)}
-              style={{ padding: '8px 16px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '999px', color: 'white', cursor: 'pointer', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '8px', transition: 'background 0.2s' }}
-              onMouseOver={e => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
-              onMouseOut={e => e.currentTarget.style.background = 'rgba(255,255,255,0.05)'}
+            <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '12px', zIndex: 1 }}>
+              <div>
+                <h3 style={{ fontSize: 'clamp(1.65rem, 2.5vw, 2.15rem)', fontWeight: 800, letterSpacing: '-0.02em' }}>
+                  {featuredMood.label}
+                </h3>
+                <p style={{ fontSize: '0.92rem', color: 'var(--text-muted)', marginTop: '4px' }}>{featuredMood.subtitle}</p>
+              </div>
+              <div
+                className="mood-arrow"
+                style={{
+                  width: '44px',
+                  height: '44px',
+                  borderRadius: '50%',
+                  background: 'rgba(255,255,255,0.08)',
+                  border: '1px solid rgba(255,255,255,0.16)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <ChevronRight size={20} />
+              </div>
+            </div>
+          </div>
+
+          <div className="home-moods-subgrid">
+            {gridMoods.map((mood) => {
+              const MoodIcon = mood.Icon;
+              return (
+                <div
+                  key={mood.id}
+                  className="mood-card"
+                  onClick={() => navigate(`/search?q=${encodeURIComponent(mood.query)}`)}
+                  style={{
+                    minHeight: '125px',
+                    background: mood.gradient,
+                    padding: '18px 20px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div
+                      style={{
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: '12px',
+                        background: 'rgba(255,255,255,0.08)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: 'var(--primary)',
+                      }}
+                    >
+                      <MoodIcon size={18} />
+                    </div>
+                    <ChevronRight size={17} color="var(--text-muted)" className="mood-arrow" />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '1.1rem', fontWeight: 800, letterSpacing: '-0.01em' }}>{mood.label}</div>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '2px' }}>{mood.subtitle}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Picked For You Full-Width Grid */}
+      <section>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+          <h2 style={{ fontSize: '1.22rem', fontWeight: 700, letterSpacing: '-0.01em' }}>Picked For You</h2>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {FEED_FILTERS.map((filter) => {
+              const active = selectedFilter === filter;
+              return (
+                <button
+                  key={filter}
+                  type="button"
+                  onClick={() => setSelectedFilter(filter)}
+                  style={{
+                    padding: '7px 14px',
+                    borderRadius: '999px',
+                    border: `1px solid ${active ? 'var(--primary)' : 'var(--glass-border)'}`,
+                    background: active ? 'var(--primary)' : 'var(--glass-surface)',
+                    color: active ? 'var(--on-primary)' : 'var(--text-muted)',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    transition: 'all 0.22s var(--spring-ease)',
+                  }}
+                >
+                  {filter}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setRefreshTrigger((n) => n + 1)}
+              className="glass-circle-btn"
+              style={{ width: '34px', height: '34px' }}
+              title="Refresh Mix"
+              aria-label="Refresh Recommendations"
             >
-              <Zap size={16} /> Refresh Feed
+              <RefreshCw size={14} style={{ animation: loadingRecommendations ? 'spinSlow 0.9s linear infinite' : 'none' }} />
             </button>
           </div>
         </div>
-        
+
         {loadingRecommendations ? (
-          <div style={{ padding: '40px', textAlign: 'center', background: 'rgba(255,255,255,0.01)', borderRadius: '16px', border: '1px dashed rgba(255,255,255,0.05)', color: 'var(--text-muted)' }}>
-            <Sparkles size={24} style={{ marginBottom: '12px', opacity: 0.5 }} className="spin-slow" />
-            <p style={{ fontSize: '0.9rem' }}>{selectedMood === 'All' ? 'Analyzing your taste profile...' : `Finding the best ${selectedMood} tracks...`}</p>
+          <div className="glass-pill" style={{ borderRadius: '22px', padding: '36px', textAlign: 'center', color: 'var(--text-muted)' }}>
+            <Sparkles size={24} color="var(--primary)" style={{ marginBottom: '10px' }} />
+            <p style={{ fontSize: '0.9rem' }}>Curating {selectedFilter} tracks for your vibe...</p>
           </div>
         ) : recommendations.length > 0 ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: '16px' }}>
-            {recommendations.map((track, i) => (
-              <div 
-                key={i} 
-                className="track-card"
-                onClick={() => playTrack(track, recommendations)}
-                style={{ background: 'rgba(255,255,255,0.02)', borderRadius: '12px', padding: '12px', border: '1px solid rgba(255,255,255,0.04)', cursor: 'pointer', transition: 'all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)', position: 'relative' }}
-              >
-                <div style={{ position: 'relative', width: '100%', aspectRatio: '1', borderRadius: '8px', overflow: 'hidden', marginBottom: '12px', boxShadow: '0 4px 16px rgba(0,0,0,0.2)' }}>
-                  <img src={track.thumb || track.albumArtUrl || (track.id ? `https://i.ytimg.com/vi/${track.id}/mqdefault.jpg` : ``)} alt={track.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  <div className="play-overlay" style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0, transition: 'opacity 0.2s' }}>
-                    <div style={{ width: '48px', height: '48px', borderRadius: '50%', background: 'var(--accent-hex, var(--accent-pink))', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 8px 24px rgba(var(--accent-rgb), 0.5)' }}>
-                      <Play fill="white" size={24} style={{ marginLeft: '4px' }} />
-                    </div>
-                  </div>
-                </div>
-                <h4 style={{ fontSize: '1rem', fontWeight: 600, margin: '0 0 4px 0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', paddingRight: '28px' }}>{track.title}</h4>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: 0 }}>{track.artist}</p>
-                <button 
-                  onClick={(e) => { e.stopPropagation(); toggleLike(track); }}
-                  style={{ position: 'absolute', bottom: '12px', right: '12px', background: 'none', border: 'none', color: likedSongs[track.id] ? 'var(--accent-pink)' : 'var(--text-muted)', cursor: 'pointer', transition: 'transform 0.1s' }}
-                  onMouseDown={(e) => e.currentTarget.style.transform = 'scale(0.85)'}
-                  onMouseUp={(e) => e.currentTarget.style.transform = 'scale(1)'}
-                  onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
-                >
-                  <Heart size={20} fill={likedSongs[track.id] ? "currentColor" : "none"} />
-                </button>
-              </div>
+          <div className="responsive-track-grid">
+            {recommendations.map((track, idx) => (
+              <SquareTrackCard
+                key={`${track.id}-${idx}`}
+                track={track}
+                staggerIndex={idx}
+                isLiked={Boolean(likedSongs[track.id])}
+                onPlay={() => playQueue(recommendations, idx, true)}
+                onToggleLike={() => toggleLike(track)}
+                onOpenOptions={() => openTrackOptions(track, { trackContext: recommendations })}
+              />
             ))}
           </div>
         ) : (
-          <div style={{ padding: '40px', color: 'var(--text-muted)' }}>
-            Play a few songs to get personalized recommendations!
+          <div className="glass-pill" style={{ borderRadius: '22px', padding: '24px', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+            Play or like a couple of songs and Saregx will automatically generate personalized mixes here.
           </div>
         )}
+      </section>
+    </div>
+  );
+}
+
+function SectionHeader({ title, actionLabel, onAction }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+      <h2 style={{ fontSize: '1.22rem', fontWeight: 700, letterSpacing: '-0.01em' }}>{title}</h2>
+      {actionLabel && (
+        <button
+          type="button"
+          onClick={onAction}
+          style={{
+            background: 'none',
+            border: 'none',
+            color: 'var(--text-muted)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            fontSize: '0.86rem',
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <span>{actionLabel}</span>
+          <ChevronRight size={16} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function SquareTrackCard({ track, staggerIndex, isLiked, onPlay, onToggleLike, onOpenOptions }) {
+  const thumb = getTrackThumb(track, 'mq');
+  const display = getCleanDisplayTrack(track);
+
+  return (
+    <div className="square-track-card stagger-item" style={{ '--stagger': Math.min(staggerIndex, 10) }} onClick={onPlay}>
+      <div
+        style={{
+          position: 'relative',
+          width: '100%',
+          aspectRatio: '16 / 10',
+          borderRadius: '18px',
+          overflow: 'hidden',
+          background: 'var(--surface)',
+          border: '1px solid var(--glass-border)',
+          marginBottom: '10px',
+          boxShadow: '0 12px 26px rgba(0,0,0,0.34)',
+        }}
+      >
+        {thumb ? (
+          <img src={thumb} alt={display.title} loading="lazy" className="card-cover-img" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+        ) : (
+          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Music size={30} color="var(--text-muted)" />
+          </div>
+        )}
+
+        <div
+          className="card-hover-play"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(0,0,0,0.38)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <div
+            style={{
+              width: '46px',
+              height: '46px',
+              borderRadius: '50%',
+              background: 'var(--primary)',
+              color: 'var(--on-primary)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 8px 20px rgba(var(--accent-rgb), 0.45)',
+            }}
+          >
+            <Play size={20} fill="currentColor" style={{ marginLeft: '2px' }} />
+          </div>
+        </div>
       </div>
 
-      {/* Recently Played Songs */}
-      {recentTracks.length > 0 && (
-        <div style={{ width: '100%', boxSizing: 'border-box' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '20px', flexWrap: 'wrap' }}>
-            <Music size={24} color="var(--accent-pink)" />
-            <h3 style={{ fontSize: '1.5rem', fontWeight: 700, margin: 0 }}>Recently Played</h3>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '6px' }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div
+            style={{
+              fontWeight: 700,
+              fontSize: '0.92rem',
+              color: 'var(--text)',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {display.title}
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {recentTracks.slice(0, 10).map((track, i) => (
-              <div 
-                key={i} 
-                className="recent-track-row"
-                onClick={() => playTrack(track, recentTracks.slice(0, 10))}
-                style={{ 
-                  display: 'flex', alignItems: 'center', gap: '16px', padding: '12px', 
-                  background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.04)', 
-                  borderRadius: '16px', cursor: 'pointer', transition: 'all 0.2s', position: 'relative',
-                  width: '100%', overflow: 'hidden', boxSizing: 'border-box'
-                }}
-              >
-                <div style={{ position: 'relative', width: '56px', height: '56px', borderRadius: '8px', overflow: 'hidden', flexShrink: 0 }}>
-                  <img src={track.thumb || track.albumArtUrl || (track.id ? `https://i.ytimg.com/vi/${track.id}/mqdefault.jpg` : ``)} alt={track.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  <div className="play-overlay" style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0, transition: 'opacity 0.2s' }}>
-                    <Play fill="white" size={20} style={{ marginLeft: '2px' }} />
-                  </div>
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <h4 style={{ fontSize: '1.05rem', fontWeight: 600, margin: '0 0 4px 0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.title}</h4>
-                  <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: 0 }}>{track.artist}</p>
-                </div>
-                <button 
-                  onClick={(e) => { e.stopPropagation(); toggleLike(track); }}
-                  style={{ background: 'none', border: 'none', padding: '8px', color: likedSongs[track.id] ? 'var(--accent-pink)' : 'var(--text-muted)', cursor: 'pointer', transition: 'transform 0.1s' }}
-                  onMouseDown={(e) => e.currentTarget.style.transform = 'scale(0.85)'}
-                  onMouseUp={(e) => e.currentTarget.style.transform = 'scale(1)'}
-                  onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
-                >
-                  <Heart size={20} fill={likedSongs[track.id] ? "currentColor" : "none"} />
-                </button>
-              </div>
-            ))}
+          <div
+            style={{
+              fontSize: '0.8rem',
+              color: 'var(--text-muted)',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              marginTop: '2px',
+            }}
+          >
+            {display.artist}
           </div>
         </div>
-      )}
 
-      {/* Your Recent Searches */}
-      {recentSearches.length > 0 && (
-        <div>
-          <h3 style={{ fontSize: '1.5rem', fontWeight: 700, marginBottom: '20px' }}>Your Recent Searches</h3>
-          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', paddingBottom: '20px' }}>
-            {recentSearches.map((query, i) => (
-              <div 
-                key={i} 
-                onClick={() => navigate('/search?q=' + encodeURIComponent(query))}
-                className="search-pill"
-                style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '10px 18px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '999px', cursor: 'pointer', fontSize: '0.9rem', fontWeight: 500, transition: 'background 0.2s, transform 0.2s' }}
-              >
-                <SearchIcon size={16} color="var(--text-muted)" />
-                {query}
-              </div>
-            ))}
-          </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLike();
+            }}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: isLiked ? 'var(--primary)' : 'var(--text-muted)',
+              cursor: 'pointer',
+              padding: '3px',
+            }}
+            aria-label="Like"
+          >
+            <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenOptions();
+            }}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: 'var(--text-muted)',
+              cursor: 'pointer',
+              padding: '3px',
+            }}
+            aria-label="Track Options"
+          >
+            <MoreHorizontal size={15} />
+          </button>
         </div>
-      )}
-
-      <style>{`
-        .track-card:hover {
-          background: rgba(255,255,255,0.06) !important;
-          transform: translateY(-8px);
-          box-shadow: 0 24px 48px rgba(0,0,0,0.4);
-          border-color: rgba(255,255,255,0.1) !important;
-        }
-        .track-card:hover .play-overlay {
-          opacity: 1 !important;
-        }
-        .recent-track-row:hover {
-          background: rgba(255,255,255,0.06) !important;
-          border-color: rgba(255,255,255,0.1) !important;
-        }
-        .recent-track-row:hover .play-overlay {
-          opacity: 1 !important;
-        }
-        .search-pill:hover {
-          background: rgba(255,255,255,0.1) !important;
-          transform: translateY(-2px);
-        }
-        @keyframes spinSlow {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
-        }
-        .spin-slow {
-          animation: spinSlow 4s linear infinite;
-        }
-        .hide-scrollbar::-webkit-scrollbar {
-          display: none;
-        }
-        .hide-scrollbar {
-          -ms-overflow-style: none;
-          scrollbar-width: none;
-        }
-
-        /* Vibe Hero Animations */
-        @keyframes meshMove {
-          0% { background-position: 0% 50%; }
-          50% { background-position: 100% 50%; }
-          100% { background-position: 0% 50%; }
-        }
-        .mesh-bg {
-          background: radial-gradient(circle at 15% 50%, rgba(176, 48, 136, 0.4), transparent 50%),
-                      radial-gradient(circle at 85% 30%, rgba(65, 34, 132, 0.4), transparent 50%),
-                      radial-gradient(circle at 50% 80%, rgba(45, 120, 230, 0.2), transparent 50%);
-          background-size: 200% 200%;
-          animation: meshMove 15s ease infinite;
-          filter: blur(40px);
-        }
-      `}</style>
+      </div>
     </div>
   );
 }

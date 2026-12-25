@@ -1,9 +1,8 @@
 export async function scrapeSpotifyPlaylist(url) {
   try {
-    // Parse URL (like TuneBridge does)
     const urlMatch = url.match(/open\.spotify\.com\/(track|album|playlist)\/([A-Za-z0-9]+)/);
     const uriMatch = url.match(/spotify:(track|album|playlist):([A-Za-z0-9]+)/);
-    
+
     let type = 'playlist';
     let id = '';
 
@@ -14,26 +13,24 @@ export async function scrapeSpotifyPlaylist(url) {
       type = uriMatch[1];
       id = uriMatch[2];
     } else {
-      throw new Error("Invalid Spotify URL. Must be a track, album, or playlist.");
+      throw new Error('Invalid Spotify URL. Must be a track, album, or playlist.');
     }
 
-    // Call our new local backend endpoint
     const apiUrl = `/api/spotify-import?type=${type}&id=${id}`;
     const res = await fetch(apiUrl);
-    
+
     if (!res.ok) {
       throw new Error(`Import failed: ${res.statusText}`);
     }
 
     const entity = await res.json();
     if (!entity || !entity.name) {
-      throw new Error("Failed to parse Spotify entity data.");
+      throw new Error('Failed to parse Spotify entity data.');
     }
 
-    const name = entity.name || entity.title || "Unknown Playlist";
-    
-    // Extract cover art
-    let coverUrl = "";
+    const name = entity.name || entity.title || 'Unknown Playlist';
+
+    let coverUrl = '';
     if (entity.coverArt?.sources && entity.coverArt.sources.length > 0) {
       coverUrl = entity.coverArt.sources[0].url;
     } else if (entity.visuals?.avatarImage?.sources && entity.visuals.avatarImage.sources.length > 0) {
@@ -42,7 +39,6 @@ export async function scrapeSpotifyPlaylist(url) {
 
     const tracks = [];
 
-    // Depending on type, extract tracks from the embed entity
     if (type === 'track') {
       const artist = entity.subtitle || extractArtistFromEntity(entity);
       tracks.push({ title: name, artist });
@@ -56,13 +52,13 @@ export async function scrapeSpotifyPlaylist(url) {
     }
 
     if (tracks.length === 0) {
-      throw new Error("No playable tracks found in this Spotify link.");
+      throw new Error('No playable tracks found in this Spotify link.');
     }
 
     return { name, coverUrl, tracks };
   } catch (error) {
-    console.error("Scraping failed:", error);
-    throw new Error(error.message || "Failed to import Spotify playlist.");
+    console.error('Scraping failed:', error);
+    throw new Error(error.message || 'Failed to import Spotify playlist.', { cause: error });
   }
 }
 
