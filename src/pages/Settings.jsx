@@ -1,5 +1,12 @@
 import { useState } from 'react';
-import { updateProfile, signOut } from 'firebase/auth';
+import {
+  updateProfile,
+  signOut,
+  EmailAuthProvider,
+  GoogleAuthProvider,
+  linkWithCredential,
+  reauthenticateWithPopup,
+} from 'firebase/auth';
 import { auth } from '../firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlayer } from '../contexts/PlayerContext';
@@ -21,6 +28,8 @@ import {
   ChevronRight,
   HardDriveDownload,
   Download,
+  Smartphone,
+  FileDown,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
@@ -92,6 +101,155 @@ function ProfileForm({ currentUser, initialName }) {
   );
 }
 
+function PhoneSyncPasswordCard({ currentUser }) {
+  const { showToast } = usePlayer();
+  const hasPasswordAlready = Boolean(
+    currentUser?.providerData?.some((p) => p?.providerId === 'password')
+  );
+  const [linked, setLinked] = useState(hasPasswordAlready);
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  if (!currentUser?.email) return null;
+
+  if (linked) {
+    return (
+      <div
+        style={{
+          marginTop: '14px',
+          padding: '12px 14px',
+          borderRadius: '16px',
+          background: 'rgba(var(--accent-rgb), 0.10)',
+          border: '1px solid rgba(var(--accent-rgb), 0.34)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          fontSize: '0.82rem',
+        }}
+      >
+        <Smartphone size={17} color="var(--primary)" style={{ flexShrink: 0 }} />
+        <div>
+          <div style={{ fontWeight: 800, color: 'var(--primary)' }}>Audiora Phone Sync Ready</div>
+          <div style={{ color: 'var(--text-muted)', marginTop: '2px' }}>
+            Sign into the Audiora Android app with <strong>{currentUser.email}</strong> and your password to sync both apps.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const handleLinkPassword = async (e) => {
+    e.preventDefault();
+    if (password.length < 6) {
+      showToast('Password must be at least 6 characters');
+      return;
+    }
+    if (password !== confirm) {
+      showToast('Passwords do not match');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const cred = EmailAuthProvider.credential(currentUser.email, password);
+      try {
+        await linkWithCredential(currentUser, cred);
+      } catch (err) {
+        if (err?.code === 'auth/requires-recent-login') {
+          await reauthenticateWithPopup(currentUser, new GoogleAuthProvider());
+          await linkWithCredential(currentUser, cred);
+        } else {
+          throw err;
+        }
+      }
+      setLinked(true);
+      setPassword('');
+      setConfirm('');
+      showToast('Sync password linked! Use it inside Audiora Android.');
+    } catch (err) {
+      showToast(err?.message || 'Could not link sync password');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleLinkPassword}
+      style={{
+        marginTop: '14px',
+        padding: '14px',
+        borderRadius: '16px',
+        background: 'rgba(var(--accent-rgb), 0.08)',
+        border: '1px solid rgba(var(--accent-rgb), 0.3)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <Smartphone size={16} color="var(--primary)" />
+        <span style={{ fontWeight: 800, fontSize: '0.88rem', color: 'var(--primary)' }}>
+          Set Sync Password for Audiora Phone App
+        </span>
+      </div>
+      <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+        You signed in via Google. Set a password here once (keeping your Google login!) so Audiora on Android can connect to this exact library.
+      </p>
+      <input
+        type="password"
+        placeholder="Create sync password (min 6 chars)"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        required
+        style={{
+          width: '100%',
+          padding: '10px 12px',
+          borderRadius: '12px',
+          background: 'rgba(0,0,0,0.34)',
+          border: '1px solid var(--glass-border)',
+          color: 'var(--text)',
+          fontSize: '0.86rem',
+          outline: 'none',
+        }}
+      />
+      <input
+        type="password"
+        placeholder="Confirm sync password"
+        value={confirm}
+        onChange={(e) => setConfirm(e.target.value)}
+        required
+        style={{
+          width: '100%',
+          padding: '10px 12px',
+          borderRadius: '12px',
+          background: 'rgba(0,0,0,0.34)',
+          border: '1px solid var(--glass-border)',
+          color: 'var(--text)',
+          fontSize: '0.86rem',
+          outline: 'none',
+        }}
+      />
+      <button
+        type="submit"
+        disabled={submitting}
+        style={{
+          padding: '10px 14px',
+          borderRadius: '12px',
+          border: 'none',
+          background: 'var(--primary)',
+          color: 'var(--on-primary)',
+          fontWeight: 800,
+          fontSize: '0.84rem',
+          cursor: submitting ? 'wait' : 'pointer',
+        }}
+      >
+        {submitting ? 'Linking...' : 'Link Sync Password'}
+      </button>
+    </form>
+  );
+}
+
 export default function Settings() {
   const { currentUser } = useAuth();
   const {
@@ -110,6 +268,10 @@ export default function Settings() {
     openEq,
     offlineTracks,
     clearOfflineDownloads,
+    likedSongs,
+    playlists,
+    recentTracks,
+    recentSearches,
     clearSearchHistory,
     resetOnLogout,
     showToast,
@@ -118,6 +280,33 @@ export default function Settings() {
   const { canInstall, isInstalled, installApp } = usePwaInstall();
   const navigate = useNavigate();
   const offlineBytes = offlineTracks.reduce((sum, t) => sum + (Number(t.offlineBytes) || 0), 0);
+
+  const handleExportBackup = () => {
+    try {
+      const payload = {
+        app: 'saregx',
+        exportedAt: new Date().toISOString(),
+        uid: currentUser?.uid || '',
+        email: currentUser?.email || '',
+        likedSongs: Object.values(likedSongs || {}),
+        playlists: playlists || [],
+        recentTracks: recentTracks || [],
+        recentSearches: recentSearches || [],
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `saregx-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Library backup exported');
+    } catch {
+      showToast('Failed to export backup');
+    }
+  };
 
   const handleLogout = async () => {
     try {
@@ -505,6 +694,11 @@ export default function Settings() {
             currentUser={currentUser}
             initialName={currentUser?.displayName || ''}
           />
+
+          <PhoneSyncPasswordCard
+            key={`sync-${currentUser?.uid || 'anon'}`}
+            currentUser={currentUser}
+          />
         </section>
 
         <section className="glass-pill" style={{ borderRadius: '26px', padding: '24px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '16px' }}>
@@ -570,6 +764,26 @@ export default function Settings() {
                 <Trash2 size={16} /> Clear Offline Downloads ({formatBytes(offlineBytes)})
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              style={{
+                padding: '13px 16px',
+                borderRadius: '14px',
+                border: '1px solid rgba(var(--accent-rgb), 0.36)',
+                background: 'rgba(var(--accent-rgb), 0.1)',
+                color: 'var(--primary)',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+              }}
+            >
+              <FileDown size={16} /> Export Cloud Backup (.json)
+            </button>
 
             <button
               type="button"
