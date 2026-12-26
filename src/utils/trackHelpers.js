@@ -188,12 +188,7 @@ export function normalizeTrack(track) {
     rawTitle,
     rawArtist,
     thumb,
-    durationSeconds:
-      Number(
-        track.durationSeconds ||
-          track.lengthSeconds ||
-          (track.durationMs ? Math.round(Number(track.durationMs) / 1000) : 0)
-      ) || 0,
+    durationSeconds: Number(track.durationSeconds || track.lengthSeconds || 0) || 0,
   };
 }
 
